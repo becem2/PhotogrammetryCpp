@@ -1,0 +1,29 @@
+// Radix sort, pass 1: per-block histogram of one 8-bit digit.
+// hist is laid out digit-major (hist[digit * blocks + block]) so one exclusive
+// scan gives every block its output offset for every digit.
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer KeyBuffer { uint keys[]; };
+layout(std430, binding = 1) writeonly buffer HistBuffer { uint hist[]; };
+
+uniform uint uCount;
+uniform uint uShift;
+uniform uint uNumBlocks;
+
+shared uint counts[256];
+
+void main()
+{
+    uint t = gl_LocalInvocationIndex;
+    counts[t] = 0u;
+    barrier();
+
+    for (uint r = 0u; r < 4u; ++r) {
+        uint idx = gl_WorkGroupID.x * 1024u + r * 256u + t;
+        if (idx < uCount) atomicAdd(counts[(keys[idx] >> uShift) & 255u], 1u);
+    }
+    barrier();
+
+    hist[t * uNumBlocks + gl_WorkGroupID.x] = counts[t];
+}

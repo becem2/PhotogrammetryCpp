@@ -1,0 +1,122 @@
+// Projects every Gaussian into the current camera (one invocation each).
+//
+// Covariance: Sigma = R S S^T R^T in world space, projected with the
+// Jacobian of the perspective projection (EWA splatting):
+//   cov2D = J W Sigma W^T J^T + 0.3 I
+// The conic is cov2D^-1, the radius 3 sigma of the larger eigenvalue, and the
+// colour the spherical-harmonic value in the viewing direction.
+//
+// Writes the projected splat and the number of 16x16 tiles it touches.
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer ParamBuffer { float params[]; };
+layout(std430, binding = 1) writeonly buffer SplatBuffer { Splat splats[]; };
+layout(std430, binding = 2) writeonly buffer CountBuffer { uint tileCounts[]; };
+
+uniform uint uCount;
+uniform mat3 uR;            // world -> camera rotation
+uniform vec3 uT;            // world -> camera translation
+uniform vec3 uCamPos;       // camera centre, world
+uniform vec4 uIntrinsics;   // fx, fy, cx, cy (pixel centres at integers)
+uniform ivec2 uTileGrid;
+uniform vec2 uTanFov;       // tan of half the field of view, x and y
+uniform float uNear;
+uniform int uShDegree;
+uniform float uRadiusSigma;   // splat extent in standard deviations (3)
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uCount) return;
+
+    Splat s;
+    s.meanDepthRadius = vec4(0.0);
+    s.conicOpacity = vec4(0.0);
+    s.color = vec4(0.0);
+    s.rect = ivec4(0);
+
+    uint base = i * STRIDE;
+    vec3 p = vec3(params[base + 0u], params[base + 1u], params[base + 2u]);
+    vec3 pc = uR * p + uT;
+
+    if (pc.z <= uNear) {
+        splats[i] = s;
+        tileCounts[i] = 0u;
+        return;
+    }
+
+    vec3 scale = exp(vec3(params[base + P_SCALE], params[base + P_SCALE + 1u], params[base + P_SCALE + 2u]));
+    vec4 q = vec4(params[base + P_ROT], params[base + P_ROT + 1u], params[base + P_ROT + 2u], params[base + P_ROT + 3u]);
+    q /= max(length(q), 1e-12);
+    mat3 Rq = quatToMat(q);
+    mat3 M = mat3(Rq[0] * scale.x, Rq[1] * scale.y, Rq[2] * scale.z);
+    mat3 Sigma = M * transpose(M);
+
+    float fx = uIntrinsics.x, fy = uIntrinsics.y;
+    float z = pc.z;
+    vec2 lim = 1.3 * uTanFov;
+    float txz = clamp(pc.x / z, -lim.x, lim.x);
+    float tyz = clamp(pc.y / z, -lim.y, lim.y);
+
+    // Rows of T = J W.
+    vec3 j0 = vec3(fx / z, 0.0, -fx * txz / z);
+    vec3 j1 = vec3(0.0, fy / z, -fy * tyz / z);
+    mat3 Wt = transpose(uR);
+    vec3 t0 = Wt * j0;
+    vec3 t1 = Wt * j1;
+
+    vec3 s0 = Sigma * t0;
+    vec3 s1 = Sigma * t1;
+    float A = dot(t0, s0) + 0.3;
+    float B = dot(t0, s1);
+    float C = dot(t1, s1) + 0.3;
+
+    float det = A * C - B * B;
+    if (det <= 0.0) {
+        splats[i] = s;
+        tileCounts[i] = 0u;
+        return;
+    }
+
+    vec3 conic = vec3(C, -B, A) / det;
+    float mid = 0.5 * (A + C);
+    float lambda1 = mid + sqrt(max(0.1, mid * mid - det));
+    float radius = ceil(uRadiusSigma * sqrt(lambda1));
+
+    vec2 mean = vec2(fx * pc.x / z + uIntrinsics.z, fy * pc.y / z + uIntrinsics.w);
+
+    ivec4 rect;
+    rect.x = min(uTileGrid.x, max(0, int((mean.x - radius) / float(TILE))));
+    rect.y = min(uTileGrid.y, max(0, int((mean.y - radius) / float(TILE))));
+    rect.z = min(uTileGrid.x, max(0, int((mean.x + radius + float(TILE - 1)) / float(TILE))));
+    rect.w = min(uTileGrid.y, max(0, int((mean.y + radius + float(TILE - 1)) / float(TILE))));
+
+    uint tiles = uint((rect.z - rect.x) * (rect.w - rect.y));
+    if (tiles == 0u) {
+        splats[i] = s;
+        tileCounts[i] = 0u;
+        return;
+    }
+
+    // View-dependent colour.
+    vec3 dir = normalize(p - uCamPos);
+    float basis[16];
+    shBasis(dir, basis);
+    int coefficients = shCoefficients(uShDegree);
+    vec3 color = vec3(0.0);
+    for (int k = 0; k < coefficients; ++k) {
+        uint o = base + P_SH + uint(3 * k);
+        color += basis[k] * vec3(params[o], params[o + 1u], params[o + 2u]);
+    }
+    color += 0.5;
+    float clampMask = (color.r < 0.0 ? 1.0 : 0.0) + (color.g < 0.0 ? 2.0 : 0.0) + (color.b < 0.0 ? 4.0 : 0.0);
+    color = max(color, vec3(0.0));
+
+    s.meanDepthRadius = vec4(mean, z, radius);
+    s.conicOpacity = vec4(conic, sigmoid(params[base + P_OPACITY]));
+    s.color = vec4(color, clampMask);
+    s.rect = rect;
+    splats[i] = s;
+    tileCounts[i] = tiles;
+}

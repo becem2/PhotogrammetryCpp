@@ -1,0 +1,58 @@
+// Densification, step 1: decides what happens to each Gaussian.
+//
+// Average NDC mean-gradient above the threshold:
+//   small (max scale <= percentDense * extent) -> clone (keep + copy)
+//   large                                       -> split into 2 smaller ones
+// Every resulting Gaussian is then pruned if its opacity is below uMinOpacity
+// or, when uSizeCheck is set, if it is larger than 0.1 * extent.
+//
+// actions bits: 1 keep original, 2 add copy, 4 add split child A, 8 child B.
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer ParamBuffer { float params[]; };
+layout(std430, binding = 1) readonly buffer StatsBuffer { vec4 stats[]; };
+layout(std430, binding = 2) writeonly buffer CountBuffer { uint outCounts[]; };
+layout(std430, binding = 3) writeonly buffer ActionBuffer { uint actions[]; };
+
+uniform uint uCount;
+uniform int uDensify;
+uniform float uGradThreshold;
+uniform float uPercentDense;
+uniform float uExtent;
+uniform float uMinOpacity;
+uniform int uSizeCheck;
+uniform int uAllowGrowth;
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uCount) return;
+
+    uint base = i * STRIDE;
+    vec4 st = stats[i];
+    float grad = st.y > 0.0 ? st.x / st.y : 0.0;
+    float maxScale = exp(max(params[base + P_SCALE], max(params[base + P_SCALE + 1u], params[base + P_SCALE + 2u])));
+    float opacity = sigmoid(params[base + P_OPACITY]);
+
+    bool qualifies = uDensify != 0 && uAllowGrowth != 0 && grad >= uGradThreshold;
+    bool small = maxScale <= uPercentDense * uExtent;
+    bool lowOpacity = opacity < uMinOpacity;
+    float bigLimit = 0.1 * uExtent;
+
+    uint action = 0u;
+    if (qualifies && !small) {
+        bool pruneChild = lowOpacity || (uSizeCheck != 0 && maxScale / 1.6 > bigLimit);
+        if (!pruneChild) action |= 4u | 8u;
+    }
+    else {
+        bool prune = lowOpacity || (uSizeCheck != 0 && maxScale > bigLimit);
+        if (!prune) {
+            action |= 1u;
+            if (qualifies) action |= 2u;
+        }
+    }
+
+    actions[i] = action;
+    outCounts[i] = bitCount(action);
+}

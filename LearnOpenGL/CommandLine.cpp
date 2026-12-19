@@ -28,10 +28,21 @@ namespace CommandLineParser
 					if (modeStr == "feature") cli.mode = ApplicationMode::FeatureDetection;
 					else if (modeStr == "pseudo") cli.mode = ApplicationMode::PseudoLabels;
 					else if (modeStr == "training") cli.mode = ApplicationMode::Training;
+					else if (modeStr == "geometry") cli.mode = ApplicationMode::Geometry;
+					else if (modeStr == "pose") cli.mode = ApplicationMode::Pose;
+					else if (modeStr == "triangulation") cli.mode = ApplicationMode::Triangulation;
+					else if (modeStr == "ba" || modeStr == "bundle") cli.mode = ApplicationMode::BundleAdjustment;
+					else if (modeStr == "sparse") cli.mode = ApplicationMode::Sparse;
+					else if (modeStr == "viewer" || modeStr == "view") cli.mode = ApplicationMode::Viewer;
+					else if (modeStr == "gs" || modeStr == "gaussian" || modeStr == "splatting") cli.mode = ApplicationMode::GaussianSplatting;
+					else if (modeStr == "gs-check") cli.mode = ApplicationMode::GaussianCheck;
+					else if (modeStr == "gs-analyze") cli.mode = ApplicationMode::GaussianAnalyze;
+					else if (modeStr == "full" || modeStr == "pipeline" || modeStr == "all") cli.mode = ApplicationMode::FullPipeline;
 					else throw std::runtime_error("unknown mode: " + modeStr);
 				}
 				else if (arg == "--pseudo-labels")        { cli.pseudoLabels = true; cli.mode = ApplicationMode::PseudoLabels; cli.options.inputFolder = next(); }
 				else if (arg == "--out")             { cli.options.outputFolder = next(); }
+				else if (arg == "--images")          { Settings::imageFolder = next(); }
 				else if (arg == "--weights")         { cli.weights = next(); }
 				else if (arg == "--crop-w")          { cli.cropWidth = std::stoi(next()); }
 				else if (arg == "--crop-h")          { cli.cropHeight = std::stoi(next()); }
@@ -112,8 +123,16 @@ namespace CommandLineParser
 		std::cout << "1. Feature Detection & Matching (extract features and match image pairs)" << std::endl;
 		std::cout << "2. Pseudo-Labels Generation (generate training labels with homographic adaptation)" << std::endl;
 		std::cout << "3. Training Mode (train SuperPoint detector head)" << std::endl;
+		std::cout << "4. Geometry Verification (fundamental matrix + RANSAC)" << std::endl;
+		std::cout << "5. Camera Pose (essential matrix + EXIF intrinsics)" << std::endl;
+		std::cout << "6. Triangulation (chain poses + multi-view triangulation)" << std::endl;
+		std::cout << "7. Bundle Adjustment (refine cameras and points together)" << std::endl;
+		std::cout << "8. Sparse Reconstruction (incremental: PnP + bundle adjustment)" << std::endl;
+		std::cout << "9. 3D Viewer (look at the point cloud and cameras)" << std::endl;
+		std::cout << "10. 3D Gaussian Splatting (train on the sparse model and photos)" << std::endl;
+		std::cout << "11. Full Pipeline (photos -> 3D Gaussian splats, runs 1, 4, 5, 8 and 10)" << std::endl;
 		std::cout << "======================================================" << std::endl;
-		std::cout << "Enter mode (1-3) [default: 1]: ";
+		std::cout << "Enter mode (1-11) [default: 1]: ";
 
 		std::string input;
 		std::getline(std::cin, input);
@@ -128,12 +147,29 @@ namespace CommandLineParser
 				case 1: return ApplicationMode::FeatureDetection;
 				case 2: return ApplicationMode::PseudoLabels;
 				case 3: return ApplicationMode::Training;
+				case 4: return ApplicationMode::Geometry;
+				case 5: return ApplicationMode::Pose;
+				case 6: return ApplicationMode::Triangulation;
+				case 7: return ApplicationMode::BundleAdjustment;
+				case 8: return ApplicationMode::Sparse;
+				case 9: return ApplicationMode::Viewer;
+				case 10: return ApplicationMode::GaussianSplatting;
+				case 11:
+				{
+					std::cout << "Photo folder [" << Settings::imageFolder << "]: ";
+					std::string folder;
+					std::getline(std::cin, folder);
+					// Accept a path pasted with quotes, as Explorer copies it.
+					if (folder.size() >= 2 && folder.front() == '"' && folder.back() == '"') folder = folder.substr(1, folder.size() - 2);
+					if (!folder.empty()) Settings::imageFolder = folder;
+					return ApplicationMode::FullPipeline;
+				}
 				default:
 					std::cout << "Invalid choice. Defaulting to Feature Detection." << std::endl;
 					return ApplicationMode::FeatureDetection;
 			}
 		}
-		catch (const std::exception& e) {
+		catch (const std::exception&) {
 			std::cout << "Invalid input. Defaulting to Feature Detection." << std::endl;
 			return ApplicationMode::FeatureDetection;
 		}

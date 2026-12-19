@@ -1,0 +1,234 @@
+#version 430
+
+// Multi-view triangulation. One invocation per feature track.
+//
+// For every observation (normalized coordinates n = K^-1 x) of camera P = [R | t]
+// the DLT adds two rows:   n.x * P3 - P1   and   n.y * P3 - P2
+// X is the eigenvector of A^T A with the smallest eigenvalue (4x4 Jacobi).
+//
+// For conditioning, the system is solved relative to the centre of the track's
+// first camera, so translations stay small even far from the world origin.
+//
+// The track is valid when the point is in front of every camera, every
+// reprojection error is below uMaxError (pixels) and at least two rays meet
+// at an angle of uMinAngle degrees or more.
+//
+// Camera layout: 16 floats per camera: fx, fy, cx, cy, R (row-major 9), t (3).
+
+layout(local_size_x = 64) in;
+
+struct Observation
+{
+    vec2 point;      // keypoint, network pixels
+    uint camera;
+    uint padding;
+};
+
+struct TrackResult
+{
+    vec4 position;   // xyz world, w = 1 valid / 0 rejected
+    vec4 stats;      // mean error, max error, max angle (degrees), rejection reason
+};
+
+layout(std430, binding = 0) readonly buffer CameraBuffer      { float cameras[]; };
+layout(std430, binding = 1) readonly buffer TrackBuffer       { uvec2 tracks[]; };   // (first, count)
+layout(std430, binding = 2) readonly buffer ObservationBuffer { Observation observations[]; };
+layout(std430, binding = 3) writeonly buffer ResultBuffer     { TrackResult results[]; };
+
+uniform int uTrackCount;
+uniform float uMaxError;
+uniform float uMinAngle;
+
+void loadCamera(uint index, out vec4 k, out mat3 R, out vec3 t)
+{
+    const uint b = index * 16u;
+
+    k = vec4(cameras[b + 0u], cameras[b + 1u], cameras[b + 2u], cameras[b + 3u]);
+
+    // Row-major input, GLSL matrices are column-major.
+    R = mat3(cameras[b + 4u], cameras[b + 7u], cameras[b + 10u],
+             cameras[b + 5u], cameras[b + 8u], cameras[b + 11u],
+             cameras[b + 6u], cameras[b + 9u], cameras[b + 12u]);
+
+    t = vec3(cameras[b + 13u], cameras[b + 14u], cameras[b + 15u]);
+}
+
+// Cyclic Jacobi eigen-decomposition of a symmetric 4x4 matrix (row-major,
+// stride 4). Eigenvectors are returned as the columns of v.
+void jacobi4(inout float a[16], inout float v[16])
+{
+    for (int sweep = 0; sweep < 20; sweep++) {
+        float off = 0.0;
+        float diagonal = 0.0;
+        for (int i = 0; i < 4; i++) {
+            diagonal += a[i * 4 + i] * a[i * 4 + i];
+            for (int j = i + 1; j < 4; j++) off += a[i * 4 + j] * a[i * 4 + j];
+        }
+        if (off <= 1e-14 * diagonal) break;
+
+        for (int p = 0; p < 4; p++) {
+            for (int q = p + 1; q < 4; q++) {
+                const float apq = a[p * 4 + q];
+                if (abs(apq) < 1e-30) continue;
+
+                const float theta = (a[q * 4 + q] - a[p * 4 + p]) / (2.0 * apq);
+                const float t = (abs(theta) < 1e-12)
+                    ? 1.0
+                    : (theta > 0.0 ? 1.0 : -1.0) / (abs(theta) + sqrt(1.0 + theta * theta));
+                const float c = inversesqrt(1.0 + t * t);
+                const float s = t * c;
+
+                for (int k = 0; k < 4; k++) {
+                    if (k == p || k == q) continue;
+                    const float akp = a[k * 4 + p];
+                    const float akq = a[k * 4 + q];
+                    a[k * 4 + p] = a[p * 4 + k] = c * akp - s * akq;
+                    a[k * 4 + q] = a[q * 4 + k] = s * akp + c * akq;
+                }
+
+                const float app = a[p * 4 + p];
+                const float aqq = a[q * 4 + q];
+                a[p * 4 + p] = c * c * app - 2.0 * s * c * apq + s * s * aqq;
+                a[q * 4 + q] = s * s * app + 2.0 * s * c * apq + c * c * aqq;
+                a[p * 4 + q] = a[q * 4 + p] = 0.0;
+
+                for (int k = 0; k < 4; k++) {
+                    const float vkp = v[k * 4 + p];
+                    const float vkq = v[k * 4 + q];
+                    v[k * 4 + p] = c * vkp - s * vkq;
+                    v[k * 4 + q] = s * vkp + c * vkq;
+                }
+            }
+        }
+    }
+}
+
+void main()
+{
+    const int track = int(gl_GlobalInvocationID.x);
+    if (track >= uTrackCount) return;
+
+    const uvec2 range = tracks[track];
+    const uint first = range.x;
+    const uint count = range.y;
+
+    TrackResult result;
+    result.position = vec4(0.0);
+    result.stats = vec4(0.0);
+
+    if (count < 2u) {
+        results[track] = result;
+        return;
+    }
+
+    vec4 k;
+    mat3 R;
+    vec3 t;
+
+    // ---- origin: centre of the first camera, C = -R^T t ----
+    loadCamera(observations[first].camera, k, R, t);
+    const vec3 origin = -(transpose(R) * t);
+
+    // ---- A^T A ----
+    float M[16];
+    for (int i = 0; i < 16; i++) M[i] = 0.0;
+
+    for (uint o = first; o < first + count; o++) {
+        const Observation observation = observations[o];
+        loadCamera(observation.camera, k, R, t);
+
+        const vec3 tl = t + R * origin;                    // translation relative to origin
+        const vec2 n = (observation.point - k.zw) / k.xy;  // normalized coordinates
+        const mat3 Rt = transpose(R);                      // Rt[r] = row r of R
+
+        const vec4 p1 = vec4(Rt[0], tl.x);
+        const vec4 p2 = vec4(Rt[1], tl.y);
+        const vec4 p3 = vec4(Rt[2], tl.z);
+
+        const vec4 a = n.x * p3 - p1;
+        const vec4 b = n.y * p3 - p2;
+
+        for (int r = 0; r < 4; r++) {
+            for (int c = 0; c < 4; c++) {
+                M[r * 4 + c] += a[r] * a[c] + b[r] * b[c];
+            }
+        }
+    }
+
+    float V[16];
+    for (int i = 0; i < 16; i++) V[i] = (i % 5 == 0) ? 1.0 : 0.0;
+
+    jacobi4(M, V);
+
+    int smallest = 0;
+    for (int i = 1; i < 4; i++) {
+        if (M[i * 4 + i] < M[smallest * 4 + smallest]) smallest = i;
+    }
+
+    const vec4 X = vec4(V[0 * 4 + smallest], V[1 * 4 + smallest],
+                        V[2 * 4 + smallest], V[3 * 4 + smallest]);
+
+    // Point at infinity: no depth.
+    if (abs(X.w) < 1e-7 * max(length(X.xyz), 1e-30)) {
+        result.stats.w = 1.0;
+        results[track] = result;
+        return;
+    }
+
+    const vec3 Y = X.xyz / X.w;     // relative to origin
+
+    // ---- cheirality and reprojection error ----
+    bool inFront = true;
+    float errorSum = 0.0;
+    float errorMax = 0.0;
+
+    for (uint o = first; o < first + count; o++) {
+        const Observation observation = observations[o];
+        loadCamera(observation.camera, k, R, t);
+
+        const vec3 Xc = R * Y + (t + R * origin);
+
+        if (Xc.z <= 0.0) {
+            inFront = false;
+            break;
+        }
+
+        const vec2 projected = k.xy * (Xc.xy / Xc.z) + k.zw;
+        const float error = distance(projected, observation.point);
+
+        errorSum += error;
+        errorMax = max(errorMax, error);
+    }
+
+    // ---- largest angle between two rays ----
+    float minCos = 1.0;
+
+    if (inFront) {
+        for (uint i = first; i < first + count; i++) {
+            loadCamera(observations[i].camera, k, R, t);
+            const vec3 di = normalize(Y - (-(transpose(R) * t) - origin));
+
+            for (uint j = i + 1u; j < first + count; j++) {
+                loadCamera(observations[j].camera, k, R, t);
+                const vec3 dj = normalize(Y - (-(transpose(R) * t) - origin));
+                minCos = min(minCos, dot(di, dj));
+            }
+        }
+    }
+
+    const float maxAngle = degrees(acos(clamp(minCos, -1.0, 1.0)));
+    const float meanError = errorSum / float(count);
+
+    const bool valid = inFront && errorMax <= uMaxError && maxAngle >= uMinAngle;
+
+    // Rejection reason: 0 kept, 1 at infinity, 2 behind a camera,
+    // 3 reprojection error, 4 triangulation angle.
+    float reason = 0.0;
+    if (!inFront) reason = 2.0;
+    else if (errorMax > uMaxError) reason = 3.0;
+    else if (maxAngle < uMinAngle) reason = 4.0;
+
+    result.position = vec4(Y + origin, valid ? 1.0 : 0.0);
+    result.stats = vec4(meanError, errorMax, maxAngle, reason);
+    results[track] = result;
+}

@@ -1,0 +1,49 @@
+// Loss, step 1: horizontal 11-tap Gaussian blur of the 15 SSIM statistics
+// (x, y, x^2, y^2, xy for each colour channel; x = render, y = photo).
+// Zero padding, as in the reference SSIM (conv2d with padding 5).
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(std430, binding = 0) readonly buffer ImageBuffer { float image[]; };
+layout(std430, binding = 1) readonly buffer TargetBuffer { uint targets[]; };
+layout(std430, binding = 2) writeonly buffer StatsBuffer { float stats[]; };
+
+uniform ivec2 uSize;
+uniform uint uTargetOffset;
+
+vec3 target(uint p)
+{
+    uint c = targets[uTargetOffset + p];
+    return vec3(float(c & 255u), float((c >> 8) & 255u), float((c >> 16) & 255u)) / 255.0;
+}
+
+void main()
+{
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= uSize.x || q.y >= uSize.y) return;
+
+    vec3 sx = vec3(0.0), sy = vec3(0.0), sxx = vec3(0.0), syy = vec3(0.0), sxy = vec3(0.0);
+    for (int k = 0; k < 11; ++k) {
+        int x = q.x + k - 5;
+        if (x < 0 || x >= uSize.x) continue;
+        uint p = uint(q.y * uSize.x + x);
+        vec3 a = vec3(image[3u * p], image[3u * p + 1u], image[3u * p + 2u]);
+        vec3 b = target(p);
+        float w = ssimWeight(k);
+        sx += w * a;
+        sy += w * b;
+        sxx += w * a * a;
+        syy += w * b * b;
+        sxy += w * a * b;
+    }
+
+    uint n = uint(uSize.x * uSize.y);
+    uint p = uint(q.y * uSize.x + q.x);
+    for (uint c = 0u; c < 3u; ++c) {
+        stats[(0u + c) * n + p] = sx[c];
+        stats[(3u + c) * n + p] = sy[c];
+        stats[(6u + c) * n + p] = sxx[c];
+        stats[(9u + c) * n + p] = syy[c];
+        stats[(12u + c) * n + p] = sxy[c];
+    }
+}

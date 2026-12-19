@@ -1,0 +1,32 @@
+// Loss, step 3: horizontal blur of the 9 SSIM partial-derivative maps.
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(std430, binding = 3) readonly buffer PartialBuffer { float partials[]; };
+layout(std430, binding = 5) writeonly buffer BlurBuffer { float blurred[]; };
+
+uniform ivec2 uSize;
+
+void main()
+{
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= uSize.x || q.y >= uSize.y) return;
+
+    uint n = uint(uSize.x * uSize.y);
+    vec3 a = vec3(0.0), b = vec3(0.0), c = vec3(0.0);
+
+    for (int k = 0; k < 11; ++k) {
+        int x = q.x + k - 5;
+        if (x < 0 || x >= uSize.x) continue;
+        uint p = uint(q.y * uSize.x + x);
+        float w = ssimWeight(k);
+        a += w * vec3(partials[p], partials[n + p], partials[2u * n + p]);
+        b += w * vec3(partials[3u * n + p], partials[4u * n + p], partials[5u * n + p]);
+        c += w * vec3(partials[6u * n + p], partials[7u * n + p], partials[8u * n + p]);
+    }
+
+    uint p = uint(q.y * uSize.x + q.x);
+    blurred[p] = a.x; blurred[n + p] = a.y; blurred[2u * n + p] = a.z;
+    blurred[3u * n + p] = b.x; blurred[4u * n + p] = b.y; blurred[5u * n + p] = b.z;
+    blurred[6u * n + p] = c.x; blurred[7u * n + p] = c.y; blurred[8u * n + p] = c.z;
+}

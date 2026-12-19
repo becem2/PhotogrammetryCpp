@@ -40,10 +40,33 @@ LearnOpenGL/x64/
 imgui.ini
 
 # Pipeline data (generated or too large for git)
+# Every stage recreates its output folder, so the folders need not be kept.
 LearnOpenGL/Resources/Features/
 LearnOpenGL/Resources/Matches/
 LearnOpenGL/Resources/Visualizations/
 LearnOpenGL/Resources/TrainingImages/
+LearnOpenGL/Resources/PseudoLabels/
+LearnOpenGL/Resources/Geometry/
+LearnOpenGL/Resources/Pose/
+LearnOpenGL/Resources/Triangulation/
+LearnOpenGL/Resources/BundleAdjustment/
+LearnOpenGL/Resources/Sparse/
+LearnOpenGL/Resources/Sparse_*/
+
+# Gaussian splatting output: models of up to ~400 MB each, test renders, logs
+LearnOpenGL/Resources/GaussianSplatting/
+*.ply
+*.splat
+
+# Training checkpoints and logs
+*.ckpt
+training_log.csv
+
+# Note: Resources/Weights/*.bin (48 MB + 48 MB + 5 MB) stay tracked on purpose:
+# the program needs them, and each is under GitHub's 100 MB file limit.
+
+# Claude Code local settings
+.claude/settings.local.json
 
 # Images: ignore everything inside, but keep the folder itself
 LearnOpenGL/Resources/Images/*

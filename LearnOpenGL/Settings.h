@@ -1,12 +1,21 @@
 #pragma once
 
+#include <string>
+
 namespace Settings
 {
 	// Input/Output Folders
-	constexpr const char* imageFolder = "Resources/Images";
+	// Photos to reconstruct. Set with --images <folder> (or at the mode-11 prompt).
+	inline std::string imageFolder = "Resources/Images";
 	constexpr const char* featureFolder = "Resources/Features";
 	constexpr const char* matchFolder = "Resources/Matches";
 	constexpr const char* visualizationFolder = "Resources/Visualizations";
+	constexpr const char* geometryFolder = "Resources/Geometry";
+	constexpr const char* poseFolder = "Resources/Pose";
+	constexpr const char* triangulationFolder = "Resources/Triangulation";
+	constexpr const char* bundleAdjustmentFolder = "Resources/BundleAdjustment";
+	constexpr const char* sparseFolder = "Resources/Sparse";
+	constexpr const char* gaussianFolder = "Resources/GaussianSplatting";
 
 	// Training Folders
 	constexpr const char* pseudoLabelsFolder = "Resources/PseudoLabels";
@@ -36,9 +45,25 @@ namespace Settings
 	// Match pictures are drawn at this fraction of the network resolution
 	constexpr float previewScale = 0.5f;
 
-	// false : match each image with the next one (0-1, 1-2, 2-3, ...)
+	// false : match each image with the next matchNeighbours images
+	//         (with 3: 0-1, 0-2, 0-3, 1-2, 1-3, 1-4, ...)
 	// true  : match every image with every later image
-	constexpr bool matchAllPairs = false;
+	constexpr bool matchAllPairs = true;    // the photos form several orbits: only all-pairs matching links them
+
+	// Neighbours matched per image when matchAllPairs is false. More than one
+	// lets the pose graph bridge a pair that fails geometric verification and
+	// gives longer feature tracks.
+	constexpr int matchNeighbours = 3;
+
+	// true : feature mode loads an existing Features/<name>_superpoint.bin instead
+	//        of running SuperPoint again (detection is deterministic), so only
+	//        the matching is redone. Match pictures are skipped for those photos.
+	constexpr bool reuseFeatures = true;
+
+	// Writes a side-by-side match picture per pair to Visualizations/.
+	// The full pipeline (mode 11) turns this off: with all-pairs matching
+	// it would be one JPEG per pair (5,151 for 102 photos).
+	inline bool saveMatchPictures = true;
 
 	// Training settings: crops are taken from the photos at FULL resolution (no downscaling),
 	// so the detector learns the scale it will see at inference.

@@ -1,0 +1,67 @@
+// Radix sort, pass 2: stable scatter of one 8-bit digit.
+//
+// A block handles 1024 keys in 4 rounds of 256. Within a subgroup, lanes with
+// the same digit are found with 9 ballots (8 digit bits + a valid bit); the
+// rank is the number of such lanes below this one. Earlier subgroups and
+// earlier rounds are added through shared counters, which keeps the sort
+// stable, as LSD radix sort requires.
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer KeyInBuffer { uint keysIn[]; };
+layout(std430, binding = 1) readonly buffer ValueInBuffer { uint valuesIn[]; };
+layout(std430, binding = 2) writeonly buffer KeyOutBuffer { uint keysOut[]; };
+layout(std430, binding = 3) writeonly buffer ValueOutBuffer { uint valuesOut[]; };
+layout(std430, binding = 4) readonly buffer HistBuffer { uint hist[]; };
+
+uniform uint uCount;
+uniform uint uShift;
+uniform uint uNumBlocks;
+
+const uint MAX_SUBGROUPS = 16u;
+
+shared uint running[256];
+shared uint subgroupCounts[MAX_SUBGROUPS * 256u];
+
+void main()
+{
+    uint t = gl_LocalInvocationIndex;
+    running[t] = hist[t * uNumBlocks + gl_WorkGroupID.x];
+
+    for (uint r = 0u; r < 4u; ++r) {
+        for (uint s = 0u; s < gl_NumSubgroups; ++s) subgroupCounts[s * 256u + t] = 0u;
+        barrier();
+
+        uint idx = gl_WorkGroupID.x * 1024u + r * 256u + t;
+        bool valid = idx < uCount;
+        uint key = valid ? keysIn[idx] : 0u;
+        uint value = valid ? valuesIn[idx] : 0u;
+        uint digit = valid ? ((key >> uShift) & 255u) : 256u;
+
+        uvec4 mask = subgroupBallot(true);
+        for (uint bit = 0u; bit < 9u; ++bit) {
+            bool set = ((digit >> bit) & 1u) != 0u;
+            uvec4 ballot = subgroupBallot(set);
+            mask &= set ? ballot : ~ballot;
+        }
+        uint rank = subgroupBallotBitCount(mask & gl_SubgroupLtMask);
+        uint count = subgroupBallotBitCount(mask);
+
+        if (valid && rank == 0u) subgroupCounts[gl_SubgroupID * 256u + digit] = count;
+        barrier();
+
+        if (valid) {
+            uint prefix = 0u;
+            for (uint s = 0u; s < gl_SubgroupID; ++s) prefix += subgroupCounts[s * 256u + digit];
+            uint position = running[digit] + prefix + rank;
+            keysOut[position] = key;
+            valuesOut[position] = value;
+        }
+        barrier();
+
+        uint total = 0u;
+        for (uint s = 0u; s < gl_NumSubgroups; ++s) total += subgroupCounts[s * 256u + t];
+        running[t] += total;
+        barrier();
+    }
+}

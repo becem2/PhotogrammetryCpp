@@ -1,0 +1,65 @@
+// Loss, step 2: vertical blur, then the SSIM map and its partial derivatives.
+//
+//   S = (2 mx my + C1)(2 sxy + C2) / ((mx^2 + my^2 + C1)(sx^2 + sy^2 + C2))
+//
+// With mx = E[x], Pxx = E[x^2], Pxy = E[xy] (each a blur of the render), the
+// gradient of the mean SSIM is dS/dmx, dS/dPxx and dS/dPxy, each scaled by
+// dL/dS; step 4 blurs them back onto the pixels.
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(std430, binding = 2) readonly buffer StatsBuffer { float stats[]; };
+layout(std430, binding = 3) writeonly buffer PartialBuffer { float partials[]; };
+layout(std430, binding = 4) writeonly buffer SsimBuffer { float ssimMap[]; };
+
+uniform ivec2 uSize;
+uniform float uScale;   // dL/dS for one pixel and channel
+
+const float C1 = 0.0001;    // 0.01^2
+const float C2 = 0.0009;    // 0.03^2
+
+void main()
+{
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy);
+    if (q.x >= uSize.x || q.y >= uSize.y) return;
+
+    uint n = uint(uSize.x * uSize.y);
+    vec3 ex = vec3(0.0), ey = vec3(0.0), exx = vec3(0.0), eyy = vec3(0.0), exy = vec3(0.0);
+
+    for (int k = 0; k < 11; ++k) {
+        int y = q.y + k - 5;
+        if (y < 0 || y >= uSize.y) continue;
+        uint p = uint(y * uSize.x + q.x);
+        float w = ssimWeight(k);
+        ex += w * vec3(stats[p], stats[n + p], stats[2u * n + p]);
+        ey += w * vec3(stats[3u * n + p], stats[4u * n + p], stats[5u * n + p]);
+        exx += w * vec3(stats[6u * n + p], stats[7u * n + p], stats[8u * n + p]);
+        eyy += w * vec3(stats[9u * n + p], stats[10u * n + p], stats[11u * n + p]);
+        exy += w * vec3(stats[12u * n + p], stats[13u * n + p], stats[14u * n + p]);
+    }
+
+    vec3 sxx = exx - ex * ex;
+    vec3 syy = eyy - ey * ey;
+    vec3 sxy = exy - ex * ey;
+
+    vec3 A1 = 2.0 * ex * ey + C1;
+    vec3 A2 = 2.0 * sxy + C2;
+    vec3 B1 = ex * ex + ey * ey + C1;
+    vec3 B2 = sxx + syy + C2;
+    vec3 S = (A1 * A2) / (B1 * B2);
+
+    vec3 dA1 = A2 / (B1 * B2);
+    vec3 dA2 = A1 / (B1 * B2);
+    vec3 dB1 = -S / B1;
+    vec3 dB2 = -S / B2;
+
+    vec3 dMx = uScale * (dA1 * 2.0 * ey - dA2 * 2.0 * ey + dB1 * 2.0 * ex - dB2 * 2.0 * ex);
+    vec3 dPxx = uScale * dB2;
+    vec3 dPxy = uScale * 2.0 * dA2;
+
+    uint p = uint(q.y * uSize.x + q.x);
+    partials[p] = dMx.x; partials[n + p] = dMx.y; partials[2u * n + p] = dMx.z;
+    partials[3u * n + p] = dPxx.x; partials[4u * n + p] = dPxx.y; partials[5u * n + p] = dPxx.z;
+    partials[6u * n + p] = dPxy.x; partials[7u * n + p] = dPxy.y; partials[8u * n + p] = dPxy.z;
+    ssimMap[p] = (S.x + S.y + S.z) / 3.0;
+}

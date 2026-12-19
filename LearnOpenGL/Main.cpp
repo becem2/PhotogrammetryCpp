@@ -8,6 +8,14 @@
 #include "Pipeline.h"
 #include "CommandLine.h"
 #include "Function.h"
+#include "Geometry.h"
+#include "PoseEstimation.h"
+#include "Triangulation.h"
+#include "BundleAdjustment.h"
+#include "SparseReconstruction.h"
+#include "Viewer.h"
+#include "GaussianSplatting.h"
+#include "FullPipeline.h"
 
 int main(int argc, char** argv)
 {
@@ -55,6 +63,81 @@ int main(int argc, char** argv)
 			std::cout << "\n>>> Starting Training Mode <<<" << std::endl;
 			success = Pipeline::runTrainingMode();
 			break;
+		}
+
+		case ApplicationMode::Geometry:
+		{
+			std::cout << "\n>>> Starting Geometry Verification Mode <<<" << std::endl;
+			success = runGeometryMode();
+			break;
+		}
+
+		case ApplicationMode::Pose:
+		{
+			std::cout << "\n>>> Starting Camera Pose Mode <<<" << std::endl;
+			success = runPoseMode();
+			break;
+		}
+
+		case ApplicationMode::Triangulation:
+		{
+			std::cout << "\n>>> Starting Triangulation Mode <<<" << std::endl;
+			success = runTriangulationMode();
+			break;
+		}
+
+		case ApplicationMode::BundleAdjustment:
+		{
+			std::cout << "\n>>> Starting Bundle Adjustment Mode <<<" << std::endl;
+			success = runBundleAdjustmentMode();
+			break;
+		}
+
+		case ApplicationMode::Sparse:
+		{
+			std::cout << "\n>>> Starting Sparse Reconstruction Mode <<<" << std::endl;
+			success = runSparseReconstructionMode();
+			break;
+		}
+
+		case ApplicationMode::GaussianSplatting:
+		{
+			std::cout << "\n>>> Starting 3D Gaussian Splatting <<<" << std::endl;
+			success = runGaussianSplattingMode(window);
+			break;
+		}
+
+		case ApplicationMode::FullPipeline:
+		{
+			std::cout << "\n>>> Starting Full Pipeline <<<" << std::endl;
+			success = runFullPipelineMode(window);
+			if (success) {
+				// Show the result straight away; the viewer closes the window when done.
+				std::cout << "\n>>> Opening the 3D Viewer on the result <<<" << std::endl;
+				runViewerMode(window);
+				return 0;
+			}
+			break;
+		}
+
+		case ApplicationMode::GaussianAnalyze:
+		{
+			success = runGaussianAnalysis();
+			return success ? 0 : -1;
+		}
+
+		case ApplicationMode::GaussianCheck:
+		{
+			std::cout << "\n>>> Gaussian Splatting Gradient Check <<<" << std::endl;
+			success = runGaussianGradientCheck();
+			break;
+		}
+
+		case ApplicationMode::Viewer:
+		{
+			std::cout << "\n>>> Starting 3D Viewer <<<" << std::endl;
+			success = runViewerMode(window);   // runs its own loop and closes the window
+			return success ? 0 : -1;
 		}
 	}
 

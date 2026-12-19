@@ -5,7 +5,10 @@
 #include "stb_image.h"
 #include "TrainingMode.h"
 #include "TiledExtractor.h"
+#include "Geometry.h"
+#include "Window.h"
 
+#include <algorithm>
 #include <iostream>
 #include <filesystem>
 #include <cstring>
@@ -130,6 +133,27 @@ namespace Pipeline
 		for (size_t i = 0; i < images.paths.size(); i++) {
 
 			const std::string& path = images.paths[i];
+
+			// Keep the window responsive so Windows does not close a long run as "not responding".
+			glfwPollEvents();
+
+			// Reuse the saved features when allowed (SuperPoint is deterministic).
+			{
+				const std::filesystem::path existing = std::filesystem::path(Settings::featureFolder) /
+					(std::filesystem::path(path).stem().string() + "_superpoint.bin");
+				SuperPointFeatures cached;
+				if (Settings::reuseFeatures && std::filesystem::exists(existing)
+					&& Geometry::loadFeatures(existing.string(), cached)) {
+					cached.imageWidth = images.network.width;
+					cached.imageHeight = images.network.height;
+					std::cout << "Image number " << i << ": reusing " << existing.string()
+						<< " (" << cached.count() << " keypoints)" << std::endl;
+					images.previews.emplace_back();   // no match picture for reused photos
+					images.names.push_back(std::filesystem::path(path).stem().string());
+					images.features.push_back(std::move(cached));
+					continue;
+				}
+			}
 
 			// Load (always as RGBA, which is what SuperPoint::extract expects)
 			int imageWidth = 0;
@@ -270,9 +294,13 @@ namespace Pipeline
 		// ---------Match Image Pairs---------
 		for (size_t a = 0; a + 1 < images.features.size(); a++) {
 
-			const size_t lastB = Settings::matchAllPairs ? images.features.size() - 1 : a + 1;
+			const size_t lastB = Settings::matchAllPairs
+				? images.features.size() - 1
+				: std::min(images.features.size() - 1, a + static_cast<size_t>(std::max(1, Settings::matchNeighbours)));
 
 			for (size_t b = a + 1; b <= lastB; b++) {
+
+				glfwPollEvents();
 
 				const std::string pairName = images.names[a] + "_" + images.names[b];
 
@@ -304,6 +332,10 @@ namespace Pipeline
 
 				std::cout << "Matches: " << matches.count() << std::endl;
 
+
+				if (!Settings::saveMatchPictures || images.previews[a].empty() || images.previews[b].empty()) {
+					continue;   // pictures off, or features were reused (no thumbnails)
+				}
 
 				// Match picture (.jpg)
 				const std::filesystem::path picturePath =

@@ -1,0 +1,95 @@
+#version 430
+
+// Picks the pose with the most cheirality-positive correspondences and
+// triangulates them with the midpoint method. Single invocation, thread 0.
+//
+// Output: final R/t, one vec4 (x, y, z, 1) per reconstructed point and the
+// matching feature indices. Invalid points are omitted and compacted.
+
+layout(local_size_x = 64) in;
+
+layout(std430, binding = 0) readonly buffer CandidateBuffer { float candidates[]; };
+layout(std430, binding = 1) readonly buffer ScoreBuffer    { int scores[4]; };
+layout(std430, binding = 2) readonly buffer KBuffer        { float intrinsics[18]; };
+layout(std430, binding = 3) readonly buffer Points0Buffer  { vec2 points0[]; };
+layout(std430, binding = 4) readonly buffer Points1Buffer  { vec2 points1[]; };
+layout(std430, binding = 10) readonly buffer MatchIndexBuffer { uvec2 matchIndices[]; };
+layout(std430, binding = 5) writeonly buffer FinalRB       { float finalR[9]; };
+layout(std430, binding = 6) writeonly buffer FinaltB       { float finalT[3]; };
+layout(std430, binding = 7) writeonly buffer Points3DB     { vec4 points3D[]; };
+layout(std430, binding = 8) writeonly buffer IndicesB      { uvec2 indices[]; };
+layout(std430, binding = 9) writeonly buffer CountB        { int pointCount; };
+
+uniform int uPointCount;
+
+void main()
+{
+    if (int(gl_LocalInvocationID.x) != 0) return;
+
+    int best = 0;
+    for (int c = 1; c < 4; c++) {
+        if (scores[c] > scores[best]) best = c;
+    }
+
+    const int base = best * 12;
+
+    float R[9], t[3];
+    for (int i = 0; i < 9; i++) {
+        R[i] = candidates[base + i];
+        finalR[i] = R[i];
+    }
+    for (int i = 0; i < 3; i++) {
+        t[i] = candidates[base + 9 + i];
+        finalT[i] = t[i];
+    }
+
+    int written = 0;
+
+    for (int i = 0; i < uPointCount; i++) {
+        const vec2 q0 = points0[i];
+        const vec2 q1 = points1[i];
+
+        const vec3 p0 = vec3(
+            (q0.x - intrinsics[2]) / intrinsics[0],
+            (q0.y - intrinsics[5]) / intrinsics[4],
+            1.0);
+
+        const vec3 p1 = vec3(
+            (q1.x - intrinsics[11]) / intrinsics[9],
+            (q1.y - intrinsics[14]) / intrinsics[13],
+            1.0);
+
+        vec3 q = vec3(0.0);
+        vec3 rt = vec3(0.0);
+
+        for (int r = 0; r < 3; r++) {
+            for (int k = 0; k < 3; k++) {
+                q[r] += R[k * 3 + r] * p1[k];
+                rt[r] += R[k * 3 + r] * t[k];
+            }
+        }
+
+        const float a11 = dot(p0, p0);
+        const float a12 = -dot(p0, q);
+        const float a22 = dot(q, q);
+        const float b1 = -dot(p0, rt);
+        const float b2 = dot(q, rt);
+        const float determinant = a11 * a22 - a12 * a12;
+
+        if (abs(determinant) < 1e-12) continue;
+
+        const float d0 = (b1 * a22 - b2 * a12) / determinant;
+        const float d1 = (a11 * b2 - a12 * b1) / determinant;
+
+        if (d0 > 0.0 && d1 > 0.0) {
+            // Midpoint of the closest points on the two rays (camera 0 frame):
+            // ray 0 at d0 * p0, ray 1 at R^T (d1 * p1 - t) = d1 * q - rt.
+            const vec3 position = 0.5 * (d0 * p0 + (d1 * q - rt));
+            points3D[written] = vec4(position, 1.0);
+            indices[written] = matchIndices[i];
+            written++;
+        }
+    }
+
+    pointCount = written;
+}

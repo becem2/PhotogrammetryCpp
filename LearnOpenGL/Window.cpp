@@ -41,6 +41,12 @@ namespace Window
 
 	void mouse_button_callback(GLFWwindow* window, int button, int action, int mods)
 	{
+		// Processing modes (training, matching) pump window events without an
+		// ImGui context; a click then must not reach ImGui::GetIO().
+		if (ImGui::GetCurrentContext() == nullptr) {
+			return;
+		}
+
 		ImGuiIO& io = ImGui::GetIO();
 
 		if (io.WantCaptureMouse) {

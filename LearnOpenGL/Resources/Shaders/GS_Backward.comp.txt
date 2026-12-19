@@ -1,0 +1,175 @@
+// Backward pass of the projection (one invocation per Gaussian): turns the
+// gradients of the 2D mean, conic, colour and opacity into gradients of the
+// position, log scale, quaternion, opacity logit and SH coefficients.
+//
+// Also accumulates the densification statistics: the NDC-space norm of the
+// mean gradient and the number of views in which the Gaussian was drawn.
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer ParamBuffer { float params[]; };
+layout(std430, binding = 1) readonly buffer SplatBuffer { Splat splats[]; };
+layout(std430, binding = 2) readonly buffer Grad2DBuffer { float grad2D[]; };
+layout(std430, binding = 3) writeonly buffer GradBuffer { float grads[]; };
+layout(std430, binding = 4) buffer StatsBuffer { vec4 stats[]; };
+
+uniform uint uCount;
+uniform mat3 uR;
+uniform vec3 uT;
+uniform vec3 uCamPos;
+uniform vec4 uIntrinsics;
+uniform vec2 uTanFov;
+uniform ivec2 uImageSize;
+uniform int uShDegree;
+uniform int uAccumulateStats;
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uCount) return;
+
+    uint base = i * STRIDE;
+    Splat s = splats[i];
+
+    if (s.meanDepthRadius.w <= 0.0) {
+        for (uint k = 0u; k < STRIDE; ++k) grads[base + k] = 0.0;
+        return;
+    }
+
+    uint g = i * GRAD2D_STRIDE;
+    vec2 gMean = vec2(grad2D[g], grad2D[g + 1u]);
+    vec3 gConic = vec3(grad2D[g + 2u], grad2D[g + 3u], grad2D[g + 4u]);
+    vec3 gColor = vec3(grad2D[g + 5u], grad2D[g + 6u], grad2D[g + 7u]);
+    float gOpacity = grad2D[g + 8u];
+
+    // Recompute the forward quantities.
+    vec3 p = vec3(params[base], params[base + 1u], params[base + 2u]);
+    vec3 pc = uR * p + uT;
+    vec3 scale = exp(vec3(params[base + P_SCALE], params[base + P_SCALE + 1u], params[base + P_SCALE + 2u]));
+    vec4 qRaw = vec4(params[base + P_ROT], params[base + P_ROT + 1u], params[base + P_ROT + 2u], params[base + P_ROT + 3u]);
+    float qLength = max(length(qRaw), 1e-12);
+    vec4 q = qRaw / qLength;
+    mat3 Rq = quatToMat(q);
+    mat3 M = mat3(Rq[0] * scale.x, Rq[1] * scale.y, Rq[2] * scale.z);
+    mat3 Sigma = M * transpose(M);
+
+    float fx = uIntrinsics.x, fy = uIntrinsics.y;
+    float z = pc.z;
+    vec2 lim = 1.3 * uTanFov;
+    float rx = pc.x / z, ry = pc.y / z;
+    bool clampedX = rx < -lim.x || rx > lim.x;
+    bool clampedY = ry < -lim.y || ry > lim.y;
+    float txz = clamp(rx, -lim.x, lim.x);
+    float tyz = clamp(ry, -lim.y, lim.y);
+
+    vec3 j0 = vec3(fx / z, 0.0, -fx * txz / z);
+    vec3 j1 = vec3(0.0, fy / z, -fy * tyz / z);
+    mat3 Wt = transpose(uR);
+    vec3 t0 = Wt * j0;
+    vec3 t1 = Wt * j1;
+    vec3 s0 = Sigma * t0;
+    vec3 s1 = Sigma * t1;
+    float A = dot(t0, s0) + 0.3;
+    float B = dot(t0, s1);
+    float C = dot(t1, s1) + 0.3;
+    float det = A * C - B * B;
+    float det2 = det * det;
+
+    // conic (a, b, c) = (C, -B, A) / det  ->  cov2D (A, B, C)
+    float dA = (gConic.x * (-C * C) + gConic.y * (B * C) + gConic.z * (-B * B)) / det2;
+    float dB = (gConic.x * (2.0 * B * C) + gConic.y * (-(det + 2.0 * B * B)) + gConic.z * (2.0 * A * B)) / det2;
+    float dC = (gConic.x * (-B * B) + gConic.y * (A * B) + gConic.z * (-A * A)) / det2;
+    float G00 = dA, G01 = 0.5 * dB, G11 = dC;
+
+    // cov2D = T Sigma T^T with rows t0, t1.
+    mat3 dSigma = G00 * outerProduct(t0, t0) + G01 * (outerProduct(t0, t1) + outerProduct(t1, t0)) + G11 * outerProduct(t1, t1);
+    vec3 dT0 = 2.0 * (G00 * s0 + G01 * s1);
+    vec3 dT1 = 2.0 * (G01 * s0 + G11 * s1);
+    vec3 dJ0 = uR * dT0;
+    vec3 dJ1 = uR * dT1;
+
+    // Jacobian -> camera-space position.
+    float z2 = z * z;
+    vec3 gpc = vec3(0.0);
+    gpc.z += dJ0.x * (-fx / z2) + dJ1.y * (-fy / z2);
+    gpc.z += dJ0.z * (clampedX ? fx * txz / z2 : 2.0 * fx * txz / z2);
+    gpc.z += dJ1.z * (clampedY ? fy * tyz / z2 : 2.0 * fy * tyz / z2);
+    if (!clampedX) gpc.x += dJ0.z * (-fx / z2);
+    if (!clampedY) gpc.y += dJ1.z * (-fy / z2);
+
+    // Projected mean -> camera-space position.
+    gpc.x += gMean.x * fx / z;
+    gpc.y += gMean.y * fy / z;
+    gpc.z += -(gMean.x * fx * pc.x + gMean.y * fy * pc.y) / z2;
+
+    vec3 gPos = Wt * gpc;
+
+    // Sigma = M M^T, M = Rq diag(scale).
+    mat3 dM = 2.0 * dSigma * M;
+    vec3 gLogScale = vec3(dot(dM[0], Rq[0]) * scale.x, dot(dM[1], Rq[1]) * scale.y, dot(dM[2], Rq[2]) * scale.z);
+    mat3 dR = mat3(dM[0] * scale.x, dM[1] * scale.y, dM[2] * scale.z);
+
+    // G_rc = dL/dR[row r][col c] = dR[c][r]
+    float G_00 = dR[0][0], G_10 = dR[0][1], G_20 = dR[0][2];
+    float G_01 = dR[1][0], G_11 = dR[1][1], G_21 = dR[1][2];
+    float G_02 = dR[2][0], G_12 = dR[2][1], G_22 = dR[2][2];
+    float w = q.x, x = q.y, y = q.z, zq = q.w;
+    vec4 gq;
+    gq.x = 2.0 * (-zq * G_01 + y * G_02 + zq * G_10 - x * G_12 - y * G_20 + x * G_21);
+    gq.y = 2.0 * (y * G_01 + zq * G_02 + y * G_10 - 2.0 * x * G_11 - w * G_12 + zq * G_20 + w * G_21 - 2.0 * x * G_22);
+    gq.z = 2.0 * (-2.0 * y * G_00 + x * G_01 + w * G_02 + x * G_10 + zq * G_12 - w * G_20 + zq * G_21 - 2.0 * y * G_22);
+    gq.w = 2.0 * (-2.0 * zq * G_00 - w * G_01 + x * G_02 + w * G_10 - 2.0 * zq * G_11 + y * G_12 + x * G_20 + y * G_21);
+    vec4 gqRaw = (gq - q * dot(q, gq)) / qLength;
+
+    // Colour -> SH coefficients (channels clamped at 0 get no gradient).
+    int mask = int(s.color.w + 0.5);
+    vec3 gc = vec3((mask & 1) != 0 ? 0.0 : gColor.r, (mask & 2) != 0 ? 0.0 : gColor.g, (mask & 4) != 0 ? 0.0 : gColor.b);
+    vec3 dir = normalize(p - uCamPos);
+    float basis[16];
+    shBasis(dir, basis);
+    int coefficients = shCoefficients(uShDegree);
+
+    // Colour -> position through the viewing direction.
+    if (coefficients > 1) {
+        vec3 basisGrad[16];
+        shBasisGrad(dir, basisGrad);
+        vec3 dDir = vec3(0.0);
+        for (int k = 1; k < coefficients; ++k) {
+            uint o = base + P_SH + uint(3 * k);
+            float weight = gc.r * params[o] + gc.g * params[o + 1u] + gc.b * params[o + 2u];
+            dDir += weight * basisGrad[k];
+        }
+        vec3 v = p - uCamPos;
+        gPos += (dDir - dir * dot(dir, dDir)) / length(v);
+    }
+
+    float opacity = s.conicOpacity.w;
+    float gLogit = gOpacity * opacity * (1.0 - opacity);
+
+    grads[base + 0u] = gPos.x;
+    grads[base + 1u] = gPos.y;
+    grads[base + 2u] = gPos.z;
+    grads[base + P_SCALE + 0u] = gLogScale.x;
+    grads[base + P_SCALE + 1u] = gLogScale.y;
+    grads[base + P_SCALE + 2u] = gLogScale.z;
+    grads[base + P_ROT + 0u] = gqRaw.x;
+    grads[base + P_ROT + 1u] = gqRaw.y;
+    grads[base + P_ROT + 2u] = gqRaw.z;
+    grads[base + P_ROT + 3u] = gqRaw.w;
+    grads[base + P_OPACITY] = gLogit;
+    for (int k = 0; k < 16; ++k) {
+        uint o = base + P_SH + uint(3 * k);
+        vec3 value = k < coefficients ? basis[k] * gc : vec3(0.0);
+        grads[o] = value.r;
+        grads[o + 1u] = value.g;
+        grads[o + 2u] = value.b;
+    }
+
+    if (uAccumulateStats != 0) {
+        vec4 st = stats[i];
+        st.x += length(gMean * 0.5 * vec2(uImageSize));
+        st.y += 1.0;
+        st.z = max(st.z, s.meanDepthRadius.w);
+        stats[i] = st;
+    }
+}

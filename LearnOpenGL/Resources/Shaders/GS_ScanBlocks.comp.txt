@@ -1,0 +1,48 @@
+// In-place exclusive prefix sum of 1024-element blocks (256 threads x 4).
+// Each block's total goes to blockSums so a second level can offset the blocks.
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) buffer DataBuffer { uint data[]; };
+layout(std430, binding = 1) writeonly buffer SumBuffer { uint blockSums[]; };
+
+uniform uint uCount;
+
+shared uint subgroupTotals[64];
+
+void main()
+{
+    uint t = gl_LocalInvocationIndex;
+    uint first = gl_WorkGroupID.x * 1024u + t * 4u;
+
+    uint v[4];
+    uint total = 0u;
+    for (uint k = 0u; k < 4u; ++k) {
+        uint idx = first + k;
+        v[k] = idx < uCount ? data[idx] : 0u;
+        total += v[k];
+    }
+
+    uint before = subgroupExclusiveAdd(total);
+    uint sum = subgroupAdd(total);
+    if (subgroupElect()) subgroupTotals[gl_SubgroupID] = sum;
+    barrier();
+
+    if (t == 0u) {
+        uint running = 0u;
+        for (uint s = 0u; s < gl_NumSubgroups; ++s) {
+            uint value = subgroupTotals[s];
+            subgroupTotals[s] = running;
+            running += value;
+        }
+        blockSums[gl_WorkGroupID.x] = running;
+    }
+    barrier();
+
+    uint running = subgroupTotals[gl_SubgroupID] + before;
+    for (uint k = 0u; k < 4u; ++k) {
+        uint idx = first + k;
+        if (idx < uCount) data[idx] = running;
+        running += v[k];
+    }
+}

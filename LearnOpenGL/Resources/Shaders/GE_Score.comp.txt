@@ -1,0 +1,73 @@
+#version 430
+
+// Scores one RANSAC hypothesis against every correspondence using the Sampson
+// distance (a first-order approximation of the geometric error, in pixels^2).
+//
+// One workgroup (128 threads) per hypothesis, with a shared-memory reduction.
+//
+//   d(x, x')^2 = (x'^T F x)^2 / ((F x)_x^2 + (F x)_y^2 + (F^T x')_x^2 + (F^T x')_y^2)
+
+layout(local_size_x = 128) in;
+
+layout(std430, binding = 0) readonly buffer Points0Buffer { vec2 points0[]; };
+layout(std430, binding = 1) readonly buffer Points1Buffer { vec2 points1[]; };
+layout(std430, binding = 2) readonly buffer MatchBuffer   { uvec2 matches[]; };
+layout(std430, binding = 4) readonly buffer FBuffer       { float fundamental[]; };
+layout(std430, binding = 5) buffer ScoreBuffer            { int inlierCount[]; };
+
+uniform int uMatchCount;
+uniform float uThreshold2;   // squared pixel threshold
+
+shared int sCount[128];
+
+float sampsonDistance2(vec2 p, vec2 q, int base)
+{
+    const float f0 = fundamental[base + 0];
+    const float f1 = fundamental[base + 1];
+    const float f2 = fundamental[base + 2];
+    const float f3 = fundamental[base + 3];
+    const float f4 = fundamental[base + 4];
+    const float f5 = fundamental[base + 5];
+    const float f6 = fundamental[base + 6];
+    const float f7 = fundamental[base + 7];
+    const float f8 = fundamental[base + 8];
+
+    const float x = p.x, y = p.y;
+    const float u = q.x, v = q.y;
+
+    const float numerator = u * x * f0 + u * y * f1 + u * f2
+                          + v * x * f3 + v * y * f4 + v * f5
+                          +     x * f6 +     y * f7 + f8;
+
+    const float fx = f0 * x + f1 * y + f2;
+    const float fy = f3 * x + f4 * y + f5;
+    const float tx = f0 * u + f3 * v + f6;
+    const float ty = f1 * u + f4 * v + f7;
+
+    const float denominator = fx * fx + fy * fy + tx * tx + ty * ty;
+    return (denominator > 1e-12) ? (numerator * numerator) / denominator : 1e20;
+}
+
+void main()
+{
+    const int hypothesis = int(gl_WorkGroupID.x);
+    const int lid = int(gl_LocalInvocationID.x);
+    const int base = hypothesis * 9;
+
+    int localCount = 0;
+    for (int i = lid; i < uMatchCount; i += 128) {
+        const uvec2 m = matches[i];
+        if (sampsonDistance2(points0[m.x], points1[m.y], base) < uThreshold2) {
+            localCount++;
+        }
+    }
+
+    sCount[lid] = localCount;
+    barrier();
+
+    if (lid == 0) {
+        int total = 0;
+        for (int i = 0; i < 128; i++) total += sCount[i];
+        inlierCount[hypothesis] = total;
+    }
+}

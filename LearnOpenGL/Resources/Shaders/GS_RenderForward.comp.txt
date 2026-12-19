@@ -1,0 +1,95 @@
+// Front-to-back alpha blending of the sorted splats, one workgroup per tile.
+//
+//   alpha_i = min(0.99, opacity_i * exp(-0.5 d^T conic_i d))
+//   C = sum_i c_i alpha_i T_i + T_final * background,  T_i = prod_{j<i} (1 - alpha_j)
+//
+// Splats with alpha < 1/255 are skipped and a pixel stops once T < 1e-4.
+// The final T and the index of the last contributing splat are kept for the
+// backward pass.
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(std430, binding = 0) readonly buffer RangeBuffer { uvec2 ranges[]; };
+layout(std430, binding = 1) readonly buffer ValueBuffer { uint values[]; };
+layout(std430, binding = 2) readonly buffer SplatBuffer { Splat splats[]; };
+layout(std430, binding = 3) writeonly buffer ImageBuffer { float image[]; };
+layout(std430, binding = 4) writeonly buffer FinalTBuffer { float finalT[]; };
+layout(std430, binding = 5) writeonly buffer ContribBuffer { uint lastContributor[]; };
+
+uniform ivec2 uImageSize;
+uniform int uTilesX;
+uniform vec3 uBackground;
+uniform float uMinAlpha;      // splats below this alpha are skipped (1/255)
+
+shared vec2 sMean[256];
+shared vec4 sConicOpacity[256];
+shared vec3 sColor[256];
+shared uint sDone;
+
+void main()
+{
+    uint t = gl_LocalInvocationIndex;
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    bool inside = pixel.x < uImageSize.x && pixel.y < uImageSize.y;
+    vec2 pixf = vec2(pixel);
+
+    uvec2 range = ranges[gl_WorkGroupID.y * uint(uTilesX) + gl_WorkGroupID.x];
+    int remaining = int(range.y) - int(range.x);
+    int rounds = (remaining + 255) / 256;
+
+    float T = 1.0;
+    vec3 C = vec3(0.0);
+    uint contributor = 0u;
+    uint last = 0u;
+    bool done = !inside;
+
+    for (int r = 0; r < rounds; ++r, remaining -= 256) {
+        if (t == 0u) sDone = 0u;
+        barrier();
+        if (done) atomicAdd(sDone, 1u);
+        barrier();
+        if (sDone == 256u) break;
+
+        uint idx = range.x + uint(r * 256) + t;
+        if (idx < range.y) {
+            Splat s = splats[values[idx]];
+            sMean[t] = s.meanDepthRadius.xy;
+            sConicOpacity[t] = s.conicOpacity;
+            sColor[t] = s.color.rgb;
+        }
+        barrier();
+
+        int count = min(256, remaining);
+        for (int j = 0; !done && j < count; ++j) {
+            ++contributor;
+            vec2 d = sMean[j] - pixf;
+            vec4 co = sConicOpacity[j];
+            float power = -0.5 * (co.x * d.x * d.x + co.z * d.y * d.y) - co.y * d.x * d.y;
+            if (power > 0.0) continue;
+
+            float alpha = min(0.99, co.w * exp(power));
+            if (alpha < uMinAlpha) continue;
+
+            float nextT = T * (1.0 - alpha);
+            if (nextT < 0.0001) {
+                done = true;
+                continue;
+            }
+
+            C += sColor[j] * alpha * T;
+            T = nextT;
+            last = contributor;
+        }
+        barrier();
+    }
+
+    if (inside) {
+        uint p = uint(pixel.y * uImageSize.x + pixel.x);
+        vec3 result = C + T * uBackground;
+        image[3u * p + 0u] = result.r;
+        image[3u * p + 1u] = result.g;
+        image[3u * p + 2u] = result.b;
+        finalT[p] = T;
+        lastContributor[p] = last;
+    }
+}

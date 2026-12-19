@@ -1,0 +1,172 @@
+// Backward pass of the blending, one workgroup per tile.
+//
+// Each pixel walks its splats back to front from its last contributor,
+// recovering T_i by dividing out (1 - alpha), and computes the gradient of the
+// loss with respect to each splat's 2D mean, conic, colour and opacity.
+//
+// There are no float atomics on this driver, so per-pixel gradients are first
+// summed across the subgroup, then into shared memory per batch (compare-and-
+// swap), and finally added once per tile and splat to the global buffer.
+
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(std430, binding = 0) readonly buffer RangeBuffer { uvec2 ranges[]; };
+layout(std430, binding = 1) readonly buffer ValueBuffer { uint values[]; };
+layout(std430, binding = 2) readonly buffer SplatBuffer { Splat splats[]; };
+layout(std430, binding = 3) readonly buffer GradImageBuffer { float gradImage[]; };
+layout(std430, binding = 4) readonly buffer FinalTBuffer { float finalT[]; };
+layout(std430, binding = 5) readonly buffer ContribBuffer { uint lastContributor[]; };
+layout(std430, binding = 6) buffer Grad2DBuffer { uint grad2D[]; };
+
+uniform ivec2 uImageSize;
+uniform int uTilesX;
+uniform vec3 uBackground;
+uniform float uMinAlpha;      // splats below this alpha are skipped (1/255)
+
+shared uint sId[256];
+shared vec2 sMean[256];
+shared vec4 sConicOpacity[256];
+shared vec3 sColor[256];
+shared uint sGrad[256 * 9];
+shared uint sMaxLast;
+
+void sharedAdd(uint index, float value)
+{
+    uint observed = sGrad[index];
+    uint expected;
+    do {
+        expected = observed;
+        observed = atomicCompSwap(sGrad[index], expected, floatBitsToUint(uintBitsToFloat(expected) + value));
+    } while (observed != expected);
+}
+
+void globalAdd(uint index, float value)
+{
+    uint observed = grad2D[index];
+    uint expected;
+    do {
+        expected = observed;
+        observed = atomicCompSwap(grad2D[index], expected, floatBitsToUint(uintBitsToFloat(expected) + value));
+    } while (observed != expected);
+}
+
+void main()
+{
+    uint t = gl_LocalInvocationIndex;
+    ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    bool inside = pixel.x < uImageSize.x && pixel.y < uImageSize.y;
+    vec2 pixf = vec2(pixel);
+    uint p = inside ? uint(pixel.y * uImageSize.x + pixel.x) : 0u;
+
+    uvec2 range = ranges[gl_WorkGroupID.y * uint(uTilesX) + gl_WorkGroupID.x];
+
+    vec3 dPixel = inside ? vec3(gradImage[3u * p], gradImage[3u * p + 1u], gradImage[3u * p + 2u]) : vec3(0.0);
+    float Tfinal = inside ? finalT[p] : 1.0;
+    uint last = inside ? lastContributor[p] : 0u;
+
+    if (t == 0u) sMaxLast = 0u;
+    barrier();
+    atomicMax(sMaxLast, last);
+    barrier();
+    uint maxLast = sMaxLast;
+
+    float T = Tfinal;
+    vec3 accumulated = vec3(0.0);
+    float lastAlpha = 0.0;
+    vec3 lastColor = vec3(0.0);
+
+    int end = int(range.x + maxLast);
+    int rounds = (int(maxLast) + 255) / 256;
+
+    for (int r = 0; r < rounds; ++r) {
+        int batchEnd = end - r * 256;
+        int count = min(256, batchEnd - int(range.x));
+
+        // Batch element j is the splat at list position batchEnd - 1 - j.
+        if (int(t) < count) {
+            uint id = values[batchEnd - 1 - int(t)];
+            Splat s = splats[id];
+            sId[t] = id;
+            sMean[t] = s.meanDepthRadius.xy;
+            sConicOpacity[t] = s.conicOpacity;
+            sColor[t] = s.color.rgb;
+        }
+        for (uint k = 0u; k < 9u; ++k) sGrad[t * 9u + k] = 0u;
+        barrier();
+
+        for (int j = 0; j < count; ++j) {
+            int relative = batchEnd - 1 - j - int(range.x);
+
+            vec2 gMean = vec2(0.0);
+            vec3 gConic = vec3(0.0);
+            vec3 gColor = vec3(0.0);
+            float gOpacity = 0.0;
+            bool contributes = false;
+
+            if (inside && uint(relative) < last) {
+                vec2 d = sMean[j] - pixf;
+                vec4 co = sConicOpacity[j];
+                float power = -0.5 * (co.x * d.x * d.x + co.z * d.y * d.y) - co.y * d.x * d.y;
+                if (power <= 0.0) {
+                    float G = exp(power);
+                    float rawAlpha = co.w * G;
+                    float alpha = min(0.99, rawAlpha);
+                    if (alpha >= uMinAlpha) {
+                        contributes = true;
+                        T = T / (1.0 - alpha);
+                        float weight = alpha * T;
+                        vec3 color = sColor[j];
+
+                        accumulated = lastAlpha * lastColor + (1.0 - lastAlpha) * accumulated;
+                        lastColor = color;
+                        float dAlpha = dot(color - accumulated, dPixel);
+                        gColor = weight * dPixel;
+
+                        dAlpha *= T;
+                        lastAlpha = alpha;
+                        dAlpha += (-Tfinal / (1.0 - alpha)) * dot(uBackground, dPixel);
+
+                        if (rawAlpha < 0.99) {
+                            float dG = co.w * dAlpha;
+                            float gdx = G * d.x;
+                            float gdy = G * d.y;
+                            float dGdx = -gdx * co.x - gdy * co.y;
+                            float dGdy = -gdy * co.z - gdx * co.y;
+                            gMean = vec2(dG * dGdx, dG * dGdy);
+                            gConic = vec3(-0.5 * gdx * d.x * dG, -gdx * d.y * dG, -0.5 * gdy * d.y * dG);
+                            gOpacity = G * dAlpha;
+                        }
+                    }
+                }
+            }
+
+            if (subgroupAny(contributes)) {
+                vec4 a = subgroupAdd(vec4(gMean, gConic.xy));
+                vec4 b = subgroupAdd(vec4(gConic.z, gColor));
+                float c = subgroupAdd(gOpacity);
+                if (subgroupElect()) {
+                    uint o = uint(j) * 9u;
+                    sharedAdd(o + 0u, a.x);
+                    sharedAdd(o + 1u, a.y);
+                    sharedAdd(o + 2u, a.z);
+                    sharedAdd(o + 3u, a.w);
+                    sharedAdd(o + 4u, b.x);
+                    sharedAdd(o + 5u, b.y);
+                    sharedAdd(o + 6u, b.z);
+                    sharedAdd(o + 7u, b.w);
+                    sharedAdd(o + 8u, c);
+                }
+            }
+        }
+        barrier();
+
+        if (int(t) < count) {
+            uint base = sId[t] * GRAD2D_STRIDE;
+            for (uint k = 0u; k < 9u; ++k) {
+                float value = uintBitsToFloat(sGrad[t * 9u + k]);
+                if (value != 0.0) globalAdd(base + k, value);
+            }
+        }
+        barrier();
+    }
+}

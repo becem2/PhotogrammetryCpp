@@ -1,0 +1,84 @@
+// Densification, step 2: writes the new Gaussian list at the scanned offsets.
+// Kept originals keep their Adam state; copies and split children start at 0.
+// Split children are sampled from N(0, scale) in the Gaussian's own frame and
+// get scale / 1.6, as in the reference implementation.
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer ParamBuffer { float params[]; };
+layout(std430, binding = 1) readonly buffer MomentBuffer { float m[]; };
+layout(std430, binding = 2) readonly buffer VarianceBuffer { float v[]; };
+layout(std430, binding = 3) readonly buffer OffsetBuffer { uint offsets[]; };
+layout(std430, binding = 4) readonly buffer ActionBuffer { uint actions[]; };
+layout(std430, binding = 5) writeonly buffer ParamOutBuffer { float paramsOut[]; };
+layout(std430, binding = 6) writeonly buffer MomentOutBuffer { float mOut[]; };
+layout(std430, binding = 7) writeonly buffer VarianceOutBuffer { float vOut[]; };
+
+uniform uint uCount;
+uniform uint uSeed;
+
+uint hash(uint x)
+{
+    x ^= x >> 16; x *= 0x7feb352du;
+    x ^= x >> 15; x *= 0x846ca68bu;
+    x ^= x >> 16;
+    return x;
+}
+
+float uniform01(uint key)
+{
+    return (float(hash(key) >> 8) + 0.5) / 16777216.0;
+}
+
+float normal(uint key)
+{
+    float u1 = uniform01(key * 2u + 0x9e3779b9u);
+    float u2 = uniform01(key * 2u + 0x7f4a7c15u);
+    return sqrt(-2.0 * log(u1)) * cos(6.283185307 * u2);
+}
+
+void copyGaussian(uint src, uint dst, bool keepState)
+{
+    for (uint k = 0u; k < STRIDE; ++k) {
+        paramsOut[dst * STRIDE + k] = params[src * STRIDE + k];
+        mOut[dst * STRIDE + k] = keepState ? m[src * STRIDE + k] : 0.0;
+        vOut[dst * STRIDE + k] = keepState ? v[src * STRIDE + k] : 0.0;
+    }
+}
+
+void writeChild(uint src, uint dst, uint child)
+{
+    copyGaussian(src, dst, false);
+
+    uint base = src * STRIDE;
+    vec3 logScale = vec3(params[base + P_SCALE], params[base + P_SCALE + 1u], params[base + P_SCALE + 2u]);
+    vec3 scale = exp(logScale);
+    vec4 q = vec4(params[base + P_ROT], params[base + P_ROT + 1u], params[base + P_ROT + 2u], params[base + P_ROT + 3u]);
+    q /= max(length(q), 1e-12);
+
+    uint key = hash(src * 8u + child + hash(uSeed));
+    vec3 jitter = vec3(normal(key), normal(key + 1u), normal(key + 2u)) * scale;
+    vec3 p = vec3(params[base], params[base + 1u], params[base + 2u]) + quatToMat(q) * jitter;
+
+    uint out0 = dst * STRIDE;
+    paramsOut[out0 + 0u] = p.x;
+    paramsOut[out0 + 1u] = p.y;
+    paramsOut[out0 + 2u] = p.z;
+    vec3 newScale = logScale - log(1.6);
+    paramsOut[out0 + P_SCALE + 0u] = newScale.x;
+    paramsOut[out0 + P_SCALE + 1u] = newScale.y;
+    paramsOut[out0 + P_SCALE + 2u] = newScale.z;
+}
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= uCount) return;
+
+    uint action = actions[i];
+    uint o = offsets[i];
+    if ((action & 1u) != 0u) copyGaussian(i, o++, true);
+    if ((action & 2u) != 0u) copyGaussian(i, o++, false);
+    if ((action & 4u) != 0u) writeChild(i, o++, 0u);
+    if ((action & 8u) != 0u) writeChild(i, o++, 1u);
+}

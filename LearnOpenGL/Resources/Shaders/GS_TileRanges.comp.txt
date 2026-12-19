@@ -1,0 +1,28 @@
+// Finds, for every tile, the [start, end) slice of the sorted key list.
+
+layout(local_size_x = 256) in;
+
+layout(std430, binding = 0) readonly buffer KeyBuffer { uint keys[]; };
+layout(std430, binding = 1) buffer RangeBuffer { uvec2 ranges[]; };
+
+uniform uint uCount;
+uniform uint uDepthBits;
+
+void main()
+{
+    uint idx = gl_GlobalInvocationID.x;
+    if (idx >= uCount) return;
+
+    uint tile = keys[idx] >> uDepthBits;
+    if (idx == 0u) {
+        ranges[tile].x = 0u;
+    }
+    else {
+        uint previous = keys[idx - 1u] >> uDepthBits;
+        if (tile != previous) {
+            ranges[previous].y = idx;
+            ranges[tile].x = idx;
+        }
+    }
+    if (idx == uCount - 1u) ranges[tile].y = uCount;
+}

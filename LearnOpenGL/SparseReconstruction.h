@@ -28,6 +28,12 @@ struct SparseReconstructionConfig
     // fraction of cameras since the last one; a full one runs at the end.
     double adjustmentGrowth = 0.2;
 
+    // Refine one focal-length factor shared by all cameras in every bundle
+    // adjustment with at least minCamerasForFocal cameras. Set by the mode when
+    // the focal length was estimated from the photos instead of read from EXIF.
+    bool refineFocal = false;
+    int minCamerasForFocal = 6;
+
     bool colorize = true;
 };
 

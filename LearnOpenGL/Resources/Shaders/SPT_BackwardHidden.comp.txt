@@ -1,0 +1,37 @@
+#version 430
+
+// Detector head training, backward pass 2: through convPb and the ReLU.
+// DHidden is dLoss with respect to the convPa output BEFORE the ReLU.
+// One work item per cell (x) and hidden channel (y).
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer WeightBuffer { float Weights[]; };
+layout(std430, binding = 1) readonly buffer DLogitsBuffer { float DLogits[]; };
+layout(std430, binding = 2) readonly buffer HiddenBuffer { float Hidden[]; };
+layout(std430, binding = 3) writeonly buffer DHiddenBuffer { float DHidden[]; };
+
+layout(location = 0) uniform int uCells;
+
+const int kHidden = 256;
+const int kClasses = 65;
+
+
+void main()
+{
+    int cell = int(gl_GlobalInvocationID.x);
+    int h = int(gl_GlobalInvocationID.y);
+
+    if (cell >= uCells || h >= kHidden)
+        return;
+
+    float sum = 0.0;
+
+    if (Hidden[h * uCells + cell] > 0.0)
+    {
+        for (int k = 0; k < kClasses; k++)
+            sum += Weights[k * kHidden + h] * DLogits[k * uCells + cell];
+    }
+
+    DHidden[h * uCells + cell] = sum;
+}

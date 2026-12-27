@@ -10,12 +10,16 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
+#include <map>
+#include <thread>
 
 
 namespace
@@ -331,6 +335,175 @@ namespace
                  0.0, 1.0 / K.fy, -K.cy / K.fy,
                  0.0, 0.0, 1.0 };
     }
+
+
+    //-----------Focal length from the photos (no EXIF)---------//
+    //
+    // A pair of photos taken with the right focal length fits a calibrated
+    // pose (5 degrees of freedom) as well as the free fundamental matrix; with
+    // a wrong one the matches cannot all be satisfied. So every candidate focal
+    // length is tried on the most informative pairs, and the one with the
+    // lowest total matching error wins. The focal length is a fraction of the
+    // photo diagonal and shared by every photo without EXIF.
+
+    constexpr double kFallbackFocalRatio = 0.65;   // 28 mm equivalent: a phone's main camera
+    constexpr double kMinFocalRatio = 0.35;        // 15 mm equivalent
+    constexpr double kMaxFocalRatio = 4.6;         // 200 mm equivalent
+    constexpr int kFocalCandidates = 32;
+
+    struct FocalPair
+    {
+        Mat3 F;
+        std::vector<PixelPair> matches;
+        ImageSize source0, source1, network0, network1;
+        double knownRatio0 = 0.0, knownRatio1 = 0.0;   // > 0: this photo's focal length is known
+        int photo0 = -1, photo1 = -1;
+        double score = 0.0;
+    };
+
+    // One of the poses of E = [t]x R (Horn 1990: R = cof(E) - [t]x E for unit t).
+    // Which of the four does not matter here: all have the same epipolar error.
+    bool poseFromEssential(const Mat3& E, PoseModel& pose)
+    {
+        const double c[3][3] = { { E[0], E[3], E[6] }, { E[1], E[4], E[7] }, { E[2], E[5], E[8] } };   // columns
+        double best = 0.0;
+        for (int i = 0; i < 3; i++) {
+            const double* a = c[i];
+            const double* b = c[(i + 1) % 3];
+            const double n[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+            const double length = n[0] * n[0] + n[1] * n[1] + n[2] * n[2];
+            if (length > best) {
+                best = length;
+                for (int k = 0; k < 3; k++) pose.t[k] = n[k];
+            }
+        }
+        if (best <= 0.0) return false;
+        normalize3(pose.t);
+
+        double norm = 0.0;
+        for (double e : E) norm += e * e;
+        const double scale = std::sqrt(2.0 / norm);
+        Mat3 S;
+        for (int i = 0; i < 9; i++) S[i] = E[i] * scale;
+
+        const Mat3 cofactor = {
+            S[4] * S[8] - S[5] * S[7], S[5] * S[6] - S[3] * S[8], S[3] * S[7] - S[4] * S[6],
+            S[7] * S[2] - S[8] * S[1], S[8] * S[0] - S[6] * S[2], S[6] * S[1] - S[7] * S[0],
+            S[1] * S[5] - S[2] * S[4], S[2] * S[3] - S[0] * S[5], S[0] * S[4] - S[1] * S[3] };
+        const double* t = pose.t;
+        const Mat3 tx = { 0.0, -t[2], t[1], t[2], 0.0, -t[0], -t[1], t[0], 0.0 };
+        const Mat3 txS = multiply(tx, S);
+        Mat3 R;
+        for (int i = 0; i < 9; i++) R[i] = cofactor[i] - txS[i];
+
+        // Nearest rotation is not needed, only a valid one: Gram-Schmidt on the rows.
+        normalize3(&R[0]);
+        const double d = R[0] * R[3] + R[1] * R[4] + R[2] * R[5];
+        for (int k = 0; k < 3; k++) R[3 + k] -= d * R[k];
+        normalize3(&R[3]);
+        R[6] = R[1] * R[5] - R[2] * R[4];
+        R[7] = R[2] * R[3] - R[0] * R[5];
+        R[8] = R[0] * R[4] - R[1] * R[3];
+        pose.R = R;
+        return true;
+    }
+
+    // Matching error of one pair for a focal length: the best calibrated pose's
+    // robust Sampson cost.
+    double focalCost(const FocalPair& pair, double ratio)
+    {
+        const Intrinsics K0 = intrinsicsFromFocalRatio(pair.knownRatio0 > 0.0 ? pair.knownRatio0 : ratio,
+            pair.source0.width, pair.source0.height, pair.network0.width, pair.network0.height);
+        const Intrinsics K1 = intrinsicsFromFocalRatio(pair.knownRatio1 > 0.0 ? pair.knownRatio1 : ratio,
+            pair.source1.width, pair.source1.height, pair.network1.width, pair.network1.height);
+        const Mat3 M0 = { K0.fx, 0, K0.cx, 0, K0.fy, K0.cy, 0, 0, 1 };
+        const Mat3 M1 = { K1.fx, 0, K1.cx, 0, K1.fy, K1.cy, 0, 0, 1 };
+
+        PoseModel pose;
+        if (!poseFromEssential(multiply(transpose(M1), multiply(pair.F, M0)), pose)) return 1e30;
+
+        const Mat3 inverse0 = inverseIntrinsics(K0), inverse1 = inverseIntrinsics(K1);
+        refinePose(pose, inverse0, inverse1, pair.matches, refineLossScale, refineInlierThreshold);
+
+        std::vector<double> residuals;
+        sampsonResiduals(pose, inverse0, inverse1, pair.matches, residuals);
+        return robustCost(residuals, refineLossScale);
+    }
+
+    // Returns the shared focal ratio, or 0 when the pairs do not determine it.
+    double estimateFocalRatio(std::vector<FocalPair>& pairs)
+    {
+        // Pairs with many matches that moved a long way say most about the
+        // focal length; at most 6 per photo so one view cannot dominate.
+        std::sort(pairs.begin(), pairs.end(), [](const FocalPair& a, const FocalPair& b) { return a.score > b.score; });
+
+        std::vector<const FocalPair*> chosen;
+        std::map<int, int> used;
+        for (const FocalPair& pair : pairs) {
+            if (chosen.size() >= 96) break;
+            if (used[pair.photo0] >= 6 || used[pair.photo1] >= 6) continue;
+            used[pair.photo0]++;
+            used[pair.photo1]++;
+            chosen.push_back(&pair);
+        }
+        if (chosen.empty()) return 0.0;
+
+        std::vector<double> ratios(kFocalCandidates);
+        for (int i = 0; i < kFocalCandidates; i++) {
+            ratios[i] = kMinFocalRatio * std::pow(kMaxFocalRatio / kMinFocalRatio, static_cast<double>(i) / (kFocalCandidates - 1));
+        }
+
+        std::vector<double> costs(chosen.size() * kFocalCandidates);
+        std::atomic<size_t> next{ 0 };
+        std::vector<std::thread> workers;
+        for (unsigned k = 0; k < std::max(1u, std::thread::hardware_concurrency() / 2); k++) {
+            workers.emplace_back([&] {
+                for (size_t job = next++; job < costs.size(); job = next++) {
+                    costs[job] = focalCost(*chosen[job / kFocalCandidates], ratios[job % kFocalCandidates]);
+                }
+            });
+        }
+        for (std::thread& worker : workers) worker.join();
+
+        // Each pair votes with its cost above its own best, in units of its own
+        // noise, and capped so a few false matches cannot decide the result.
+        std::vector<double> total(kFocalCandidates, 0.0);
+        for (size_t p = 0; p < chosen.size(); p++) {
+            const double* cost = &costs[p * kFocalCandidates];
+            const double best = *std::min_element(cost, cost + kFocalCandidates);
+            const double noise = std::max(best / static_cast<double>(chosen[p]->matches.size()), 1e-4);
+            for (int i = 0; i < kFocalCandidates; i++) total[i] += std::min((cost[i] - best) / noise, 50.0);
+        }
+
+        const int best = static_cast<int>(std::min_element(total.begin(), total.end()) - total.begin());
+        const double contrast = *std::max_element(total.begin(), total.end()) - total[best];
+
+        std::cout << "Focal: tested " << kFocalCandidates << " focal lengths on " << chosen.size() << " pairs:";
+        for (int i = 0; i < kFocalCandidates; i += 3) {
+            std::cout << "  " << std::lround(ratios[i] * 43.2666) << "mm:" << std::lround(total[i]);
+        }
+        std::cout << std::endl;
+
+        if (best == 0 || best == kFocalCandidates - 1 || contrast < 10.0) return 0.0;
+
+        // Parabola through the minimum and its neighbours (log focal length)
+        const double a = total[best - 1], b = total[best], c = total[best + 1];
+        const double curvature = a - 2.0 * b + c;
+        const double shift = curvature > 0.0 ? std::clamp(0.5 * (a - c) / curvature, -0.5, 0.5) : 0.0;
+        return ratios[best] * std::pow(ratios[1] / ratios[0], shift);
+    }
+
+    std::string estimatedFocalPath()
+    {
+        return (std::filesystem::path(Settings::poseFolder) / "estimated_focal.txt").string();
+    }
+}
+
+
+bool loadEstimatedFocal(double& focalRatio)
+{
+    std::ifstream file(estimatedFocalPath());
+    return static_cast<bool>(file >> focalRatio) && focalRatio > 0.0;
 }
 
 
@@ -914,13 +1087,15 @@ bool PoseEstimator::load(const std::string& path, PoseResult& result)
 
 //-----------Mode---------//
 
-bool runPoseMode()
+bool runPoseMode(double estimatedRatio)
 {
     std::cout << "\n=============== Camera Pose Mode ===============" << std::endl;
 
+    namespace fs = std::filesystem;
+
     if (!Function::createDirectory(Settings::poseFolder)) return false;
 
-    if (!std::filesystem::exists(Settings::geometryFolder)) {
+    if (!fs::exists(Settings::geometryFolder)) {
         std::cout << "ERROR: run Geometry Verification first (missing geometry folder)." << std::endl;
         return false;
     }
@@ -932,85 +1107,149 @@ bool runPoseMode()
         return false;
     }
 
-    int processed = 0;
 
-    for (const auto& entry : std::filesystem::directory_iterator(Settings::geometryFolder)) {
-        if (!entry.is_regular_file()) continue;
+    // ---------Load the verified pairs and their photos---------
+    struct Photo
+    {
+        int index = -1;
+        ImageSize source;
+        ImageSize network;
+        double focalRatio = 0.0;    // focal length / diagonal, 0 = unknown
+        SuperPointFeatures features;
+        bool ok = false;
+    };
 
+    struct Pair
+    {
+        std::string base;
+        GeometryResult geometry;
+    };
+
+    constexpr const char* suffix = "_fundamental.bin";
+    std::vector<Pair> pairs;
+    std::map<std::string, Photo> photos;
+
+    for (const auto& entry : fs::directory_iterator(Settings::geometryFolder)) {
         const std::string fileName = entry.path().filename().string();
-        constexpr const char* suffix = "_fundamental.bin";
 
-        if (fileName.size() <= std::strlen(suffix) ||
+        if (!entry.is_regular_file() || fileName.size() <= std::strlen(suffix) ||
             fileName.compare(fileName.size() - std::strlen(suffix), std::strlen(suffix), suffix) != 0) {
             continue;
         }
 
-        GeometryResult geometry;
+        Pair pair;
+        if (!PoseEstimator::loadGeometry(entry.path().string(), pair.geometry)) continue;
+        pair.base = fileName.substr(0, fileName.size() - std::strlen(suffix));
+        photos[pair.geometry.image0];
+        photos[pair.geometry.image1];
+        pairs.push_back(std::move(pair));
+    }
 
-        if (!PoseEstimator::loadGeometry(entry.path().string(), geometry)) continue;
+    int known = 0, unknown = 0;
 
-        std::cout << "\nPose: '" << geometry.image0 << "' <-> '" << geometry.image1 << "'" << std::endl;
+    for (auto& [name, photo] : photos) {
+        photo.index = known + unknown;
+        const std::string path = findImagePath(name);
+        int channels = 0;
 
-        const std::string image0Path = findImagePath(geometry.image0);
-        const std::string image1Path = findImagePath(geometry.image1);
-
-        if (image0Path.empty() || image1Path.empty()) {
-            std::cout << "Pose: source images not found, skipping." << std::endl;
+        if (path.empty() || !stbi_info(path.c_str(), &photo.source.width, &photo.source.height, &channels)) {
+            std::cout << "Pose: photo '" << name << "' not found or unreadable, skipping it." << std::endl;
             continue;
         }
 
-        int width0 = 0, height0 = 0, channels0 = 0;
-        int width1 = 0, height1 = 0, channels1 = 0;
-
-        if (!stbi_info(image0Path.c_str(), &width0, &height0, &channels0) ||
-            !stbi_info(image1Path.c_str(), &width1, &height1, &channels1)) {
-            std::cout << "Pose: could not read image headers, skipping." << std::endl;
+        const std::string featurePath = (fs::path(Settings::featureFolder) / (name + "_superpoint.bin")).string();
+        if (!Geometry::loadFeatures(featurePath, photo.features)) {
+            std::cout << "Pose: no features for '" << name << "', skipping it." << std::endl;
             continue;
         }
 
-        const ImageSize network0 = Function::computeNetworkSize({ width0, height0 }, Settings::maxLongSide);
-        const ImageSize network1 = Function::computeNetworkSize({ width1, height1 }, Settings::maxLongSide);
+        photo.network = Function::computeNetworkSize(photo.source, Settings::maxLongSide);
+        photo.focalRatio = Settings::focal35 > 0.0 ? Settings::focal35 / 43.2666
+            : focalRatioFromExif(path, photo.source.width, photo.source.height);
+        photo.ok = true;
+        photo.focalRatio > 0.0 ? known++ : unknown++;
+    }
 
-        // Width and height are rounded to multiples of 8 separately, so the two
-        // axes have slightly different scales (e.g. 6000x4000 -> 4096x2728).
-        const double scaleX0 = static_cast<double>(network0.width) / static_cast<double>(width0);
-        const double scaleY0 = static_cast<double>(network0.height) / static_cast<double>(height0);
-        const double scaleX1 = static_cast<double>(network1.width) / static_cast<double>(width1);
-        const double scaleY1 = static_cast<double>(network1.height) / static_cast<double>(height1);
 
-        Intrinsics K0;
-        Intrinsics K1;
+    // ---------Focal length of the photos without EXIF---------
+    std::error_code ignored;
+    fs::remove(estimatedFocalPath(), ignored);
 
-        if (!intrinsicsFromExif(image0Path, width0, height0, scaleX0, scaleY0, K0) ||
-            !intrinsicsFromExif(image1Path, width1, height1, scaleX1, scaleY1, K1)) {
-            std::cout << "Pose: missing EXIF focal length, skipping this pair." << std::endl;
-            continue;
+    std::cout << "Focal length: known for " << known << " photos, to be estimated for " << unknown << std::endl;
+
+    if (unknown > 0) {
+        double ratio = estimatedRatio;
+
+        if (ratio <= 0.0) {
+            std::vector<FocalPair> focalPairs;
+
+            for (const Pair& pair : pairs) {
+                const Photo& p0 = photos[pair.geometry.image0];
+                const Photo& p1 = photos[pair.geometry.image1];
+                if (!p0.ok || !p1.ok || pair.geometry.inliers.size() < 40) continue;
+                if (p0.focalRatio > 0.0 && p1.focalRatio > 0.0) continue;
+
+                FocalPair fp;
+                for (int i = 0; i < 9; i++) fp.F[i] = pair.geometry.F[i];
+                fp.source0 = p0.source; fp.network0 = p0.network; fp.knownRatio0 = p0.focalRatio; fp.photo0 = p0.index;
+                fp.source1 = p1.source; fp.network1 = p1.network; fp.knownRatio1 = p1.focalRatio; fp.photo1 = p1.index;
+
+                double motion = 0.0;
+                const size_t step = std::max<size_t>(1, pair.geometry.inliers.size() / 250);
+                for (size_t i = 0; i < pair.geometry.inliers.size(); i += step) {
+                    const Match& match = pair.geometry.inliers[i];
+                    if (match.index0 >= p0.features.count() || match.index1 >= p1.features.count()) continue;
+                    const Keypoint& a = p0.features.keypoints[match.index0];
+                    const Keypoint& b = p1.features.keypoints[match.index1];
+                    fp.matches.push_back({ a.x, a.y, b.x, b.y });
+                    motion += std::hypot(a.x - b.x, a.y - b.y);
+                }
+                if (fp.matches.size() < 20) continue;
+                fp.score = motion / std::hypot(p0.network.width, p0.network.height);
+                focalPairs.push_back(std::move(fp));
+            }
+
+            ratio = estimateFocalRatio(focalPairs);
+
+            if (ratio > 0.0) {
+                std::cout << "Focal: estimated from the photos: " << ratio * 43.2666 << " mm (35 mm equivalent)" << std::endl;
+            } else {
+                ratio = kFallbackFocalRatio;
+                std::cout << "Focal: the photos do not determine it; starting from " << ratio * 43.2666
+                    << " mm (a phone's main camera). Pass --focal35 <mm> if you know it." << std::endl;
+            }
+        } else {
+            std::cout << "Focal: using the refined estimate, " << ratio * 43.2666 << " mm (35 mm equivalent)" << std::endl;
         }
 
-        SuperPointFeatures features0;
-        SuperPointFeatures features1;
-
-        const std::string feature0Path =
-            (std::filesystem::path(Settings::featureFolder) / (geometry.image0 + "_superpoint.bin")).string();
-        const std::string feature1Path =
-            (std::filesystem::path(Settings::featureFolder) / (geometry.image1 + "_superpoint.bin")).string();
-
-        if (!Geometry::loadFeatures(feature0Path, features0) ||
-            !Geometry::loadFeatures(feature1Path, features1)) {
-            std::cout << "Pose: could not load features, skipping." << std::endl;
-            continue;
+        for (auto& [name, photo] : photos) {
+            if (photo.ok && photo.focalRatio <= 0.0) photo.focalRatio = ratio;
         }
 
-        const std::string base = fileName.substr(0, fileName.size() - std::strlen(suffix));
-        const std::string outputPath =
-            (std::filesystem::path(Settings::poseFolder) / (base + "_pose.bin")).string();
+        // Tells the sparse reconstruction to refine the focal length. Only when
+        // no photo has a known one: the refinement scales every camera together.
+        if (known == 0) std::ofstream(estimatedFocalPath()) << std::setprecision(10) << ratio << std::endl;
+    }
+
+
+    // ---------Pose of every pair---------
+    int processed = 0;
+
+    for (const Pair& pair : pairs) {
+        const Photo& photo0 = photos[pair.geometry.image0];
+        const Photo& photo1 = photos[pair.geometry.image1];
+        const std::string outputPath = (fs::path(Settings::poseFolder) / (pair.base + "_pose.bin")).string();
+
+        std::cout << "\nPose: '" << pair.geometry.image0 << "' <-> '" << pair.geometry.image1 << "'" << std::endl;
 
         PoseResult result;
 
-        if (!estimator.estimate(geometry, features0, features1, K0, K1, result)) {
+        if (!photo0.ok || !photo1.ok || !estimator.estimate(pair.geometry, photo0.features, photo1.features,
+            intrinsicsFromFocalRatio(photo0.focalRatio, photo0.source.width, photo0.source.height, photo0.network.width, photo0.network.height),
+            intrinsicsFromFocalRatio(photo1.focalRatio, photo1.source.width, photo1.source.height, photo1.network.width, photo1.network.height),
+            result)) {
             // Don't leave a pose from an earlier run for the next stages to read.
-            std::error_code error;
-            std::filesystem::remove(outputPath, error);
+            fs::remove(outputPath, ignored);
             continue;
         }
 

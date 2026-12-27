@@ -42,7 +42,16 @@ namespace CommandLineParser
 				}
 				else if (arg == "--pseudo-labels")        { cli.pseudoLabels = true; cli.mode = ApplicationMode::PseudoLabels; cli.options.inputFolder = next(); }
 				else if (arg == "--out")             { cli.options.outputFolder = next(); }
-				else if (arg == "--images")          { Settings::imageFolder = next(); }
+				else if (arg == "--images" || arg == "--video" || arg == "--input") { Settings::imageFolder = next(); }
+				else if (arg == "--frames") {
+					Settings::videoFrames = std::stoi(next());
+					if (Settings::videoFrames < 2) throw std::runtime_error("--frames must be at least 2");
+				}
+				else if (arg == "--video-fps") {
+					Settings::videoFps = std::stod(next());
+					if (!(Settings::videoFps > 0.0)) throw std::runtime_error("--video-fps must be positive");
+				}
+				else if (arg == "--focal35")         { Settings::focal35 = std::stod(next()); }
 				else if (arg == "--weights")         { cli.weights = next(); }
 				else if (arg == "--crop-w")          { cli.cropWidth = std::stoi(next()); }
 				else if (arg == "--crop-h")          { cli.cropHeight = std::stoi(next()); }
@@ -124,13 +133,13 @@ namespace CommandLineParser
 		std::cout << "2. Pseudo-Labels Generation (generate training labels with homographic adaptation)" << std::endl;
 		std::cout << "3. Training Mode (train SuperPoint detector head)" << std::endl;
 		std::cout << "4. Geometry Verification (fundamental matrix + RANSAC)" << std::endl;
-		std::cout << "5. Camera Pose (essential matrix + EXIF intrinsics)" << std::endl;
+		std::cout << "5. Camera Pose (essential matrix; focal length from EXIF or estimated)" << std::endl;
 		std::cout << "6. Triangulation (chain poses + multi-view triangulation)" << std::endl;
 		std::cout << "7. Bundle Adjustment (refine cameras and points together)" << std::endl;
 		std::cout << "8. Sparse Reconstruction (incremental: PnP + bundle adjustment)" << std::endl;
 		std::cout << "9. 3D Viewer (look at the point cloud and cameras)" << std::endl;
 		std::cout << "10. 3D Gaussian Splatting (train on the sparse model and photos)" << std::endl;
-		std::cout << "11. Full Pipeline (photos -> 3D Gaussian splats, runs 1, 4, 5, 8 and 10)" << std::endl;
+		std::cout << "11. Full Pipeline (photos or videos -> 3D Gaussian splats, runs 1, 4, 5, 8 and 10)" << std::endl;
 		std::cout << "======================================================" << std::endl;
 		std::cout << "Enter mode (1-11) [default: 1]: ";
 
@@ -156,7 +165,7 @@ namespace CommandLineParser
 				case 10: return ApplicationMode::GaussianSplatting;
 				case 11:
 				{
-					std::cout << "Photo folder [" << Settings::imageFolder << "]: ";
+					std::cout << "Folder with photos and/or videos, or one video file [" << Settings::imageFolder << "]: ";
 					std::string folder;
 					std::getline(std::cin, folder);
 					// Accept a path pasted with quotes, as Explorer copies it.

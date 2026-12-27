@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <iostream>
 #include <filesystem>
+#include <map>
+#include <set>
 #include <cstring>
 #include <chrono>
 
@@ -43,31 +45,42 @@ namespace Pipeline
 		}
 
 
-		// The SuperPoint object is sized for one resolution, so the first image
-		// decides the size every other image must match.
+		// Photos may differ in size (cropped or undistorted video frames, several
+		// cameras, portrait and landscape). Results are named after the file
+		// without its extension, so two photos cannot share that name.
+		std::vector<std::string> readable;
+		std::set<std::string> stems;
+		std::map<std::pair<int, int>, int> sizes;
 
-		int channels = 0;
+		for (const std::string& path : images.paths) {
+			ImageSize source;
+			int channels = 0;
 
-		if (!stbi_info(images.paths[0].c_str(), &images.source.width, &images.source.height, &channels)) {
-			std::cout << "Failed to read the first image header!" << std::endl;
+			if (!stbi_info(path.c_str(), &source.width, &source.height, &channels) || source.width < 64 || source.height < 64) {
+				std::cout << "Skipping '" << path << "': not a readable image of at least 64 x 64 pixels." << std::endl;
+				continue;
+			}
+			if (!stems.insert(std::filesystem::path(path).stem().string()).second) {
+				std::cout << "Skipping '" << path << "': another photo has the same name." << std::endl;
+				continue;
+			}
+
+			readable.push_back(path);
+			images.sources.push_back(source);
+			sizes[{ source.width, source.height }]++;
+		}
+
+		images.paths = std::move(readable);
+
+		if (images.paths.empty()) {
+			std::cout << "No readable images found!" << std::endl;
 			return false;
 		}
 
-		if (images.source.width <= 0 || images.source.height <= 0) {
-			std::cout << "ERROR: Image dimensions must be positive." << std::endl;
-			return false;
-		}
-
-		images.network = Function::computeNetworkSize(images.source, Settings::maxLongSide);
-		images.preview = Function::scaleSize(images.network, Settings::previewScale);
-
-		std::cout << "\nSource images : " << images.source.width << " x " << images.source.height
-			<< "\nNetwork input : " << images.network.width << " x " << images.network.height
-			<< "  (keypoint scale to full size: x "
-			<< static_cast<float>(images.source.width) / static_cast<float>(images.network.width)
-			<< ", y "
-			<< static_cast<float>(images.source.height) / static_cast<float>(images.network.height)
-			<< ")" << std::endl;
+		std::cout << "\n" << images.paths.size() << " photos in " << sizes.size() << " size(s), "
+			<< sizes.begin()->first.first << " x " << sizes.begin()->first.second << " to "
+			<< sizes.rbegin()->first.first << " x " << sizes.rbegin()->first.second
+			<< "; each is scaled to at most " << Settings::maxLongSide << " px for SuperPoint" << std::endl;
 
 		return true;
 	}
@@ -110,29 +123,50 @@ namespace Pipeline
 		tiling.nmsRadius = config.nmsRadius;
 		tiling.verbose = true;
 
-		int tileWidth = 0;
-		int tileHeight = 0;
+		// Photos with the same tile size are processed together, so the network is
+		// only rebuilt when the tile size changes. Results go back in path order.
+		struct Item
+		{
+			size_t index = 0;
+			ImageSize network;
+			int tileWidth = 0, tileHeight = 0;
+		};
 
-		TiledExtractor::tileSizeFor(images.network.width, images.network.height, tiling, tileWidth, tileHeight);
+		std::vector<Item> items(images.paths.size());
 
-		std::cout << "SuperPoint tile : " << tileWidth << " x " << tileHeight
-			<< "  (photo " << images.network.width << " x " << images.network.height << ")" << std::endl;
-
-		SuperPoint superPoint(config);
-
-		if (!superPoint.initialize(tileWidth, tileHeight)) {
-			std::cout << "ERROR: SuperPoint failed to initialize!" << std::endl;
-			return;
+		for (size_t i = 0; i < items.size(); i++) {
+			items[i].index = i;
+			items[i].network = Function::computeNetworkSize(images.sources[i], Settings::maxLongSide);
+			TiledExtractor::tileSizeFor(items[i].network.width, items[i].network.height, tiling,
+				items[i].tileWidth, items[i].tileHeight);
 		}
 
-		std::vector<unsigned char> networkPixels(
-			static_cast<size_t>(images.network.width) * images.network.height * 4);
+		std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) {
+			return std::pair(a.tileWidth, a.tileHeight) < std::pair(b.tileWidth, b.tileHeight);
+		});
+
+		struct Result
+		{
+			bool ok = false;
+			SuperPointFeatures features;
+			std::vector<unsigned char> preview;
+		};
+
+		std::vector<Result> results(images.paths.size());
+
+		SuperPoint superPoint(config);
+		int tileWidth = 0;
+		int tileHeight = 0;
+		std::vector<unsigned char> networkPixels;
 
 
 		// ---------Process Every Image---------
-		for (size_t i = 0; i < images.paths.size(); i++) {
+		for (const Item& item : items) {
 
+			const size_t i = item.index;
 			const std::string& path = images.paths[i];
+			const ImageSize source = images.sources[i];
+			const ImageSize network = item.network;
 
 			// Keep the window responsive so Windows does not close a long run as "not responding".
 			glfwPollEvents();
@@ -144,13 +178,12 @@ namespace Pipeline
 				SuperPointFeatures cached;
 				if (Settings::reuseFeatures && std::filesystem::exists(existing)
 					&& Geometry::loadFeatures(existing.string(), cached)) {
-					cached.imageWidth = images.network.width;
-					cached.imageHeight = images.network.height;
+					cached.imageWidth = network.width;
+					cached.imageHeight = network.height;
 					std::cout << "Image number " << i << ": reusing " << existing.string()
 						<< " (" << cached.count() << " keypoints)" << std::endl;
-					images.previews.emplace_back();   // no match picture for reused photos
-					images.names.push_back(std::filesystem::path(path).stem().string());
-					images.features.push_back(std::move(cached));
+					results[i].ok = true;                // no match picture for reused photos
+					results[i].features = std::move(cached);
 					continue;
 				}
 			}
@@ -174,19 +207,27 @@ namespace Pipeline
 				<< " Channels : " << imageChannels
 				<< std::endl;
 
-			if (imageWidth != images.source.width || imageHeight != images.source.height) {
-				std::cout << "Skipping image: dimensions do not match the first image." << std::endl;
-				stbi_image_free(imageData);
-				continue;
+			if (item.tileWidth != tileWidth || item.tileHeight != tileHeight) {
+				tileWidth = item.tileWidth;
+				tileHeight = item.tileHeight;
+				std::cout << "SuperPoint tile : " << tileWidth << " x " << tileHeight << std::endl;
+
+				if (!superPoint.initialize(tileWidth, tileHeight)) {
+					std::cout << "ERROR: SuperPoint failed to initialize!" << std::endl;
+					stbi_image_free(imageData);
+					return;
+				}
 			}
+
+			networkPixels.resize(static_cast<size_t>(network.width) * network.height * 4);
 
 
 			// Downscale to the network resolution
-			if (images.network.width == imageWidth && images.network.height == imageHeight) {
+			if (network.width == imageWidth && network.height == imageHeight) {
 				std::memcpy(networkPixels.data(), imageData, networkPixels.size());
 			}
 			else {
-				Function::resizeAreaRGBA(imageData, images.source, networkPixels.data(), images.network);
+				Function::resizeAreaRGBA(imageData, source, networkPixels.data(), network);
 			}
 
 			stbi_image_free(imageData);
@@ -196,7 +237,7 @@ namespace Pipeline
 			SuperPointFeatures features;
 
 			if (!TiledExtractor::extract(superPoint, networkPixels.data(),
-				images.network.width, images.network.height, tiling, features)) {
+				network.width, network.height, tiling, features)) {
 				std::cout << "ERROR: SuperPoint failed on image number " << i << std::endl;
 				continue;
 			}
@@ -224,7 +265,7 @@ namespace Pipeline
 
 			std::cout << "Image dimensions (network input): "
 				<< features.imageWidth << " x " << features.imageHeight
-				<< "  (full photo " << images.source.width << " x " << images.source.height << ")" << std::endl;
+				<< "  (full photo " << source.width << " x " << source.height << ")" << std::endl;
 
 			std::cout << "NMS radius: " << used.nmsRadius << std::endl;
 			std::cout << "Detection threshold: " << used.detectionThreshold << std::endl;
@@ -236,14 +277,21 @@ namespace Pipeline
 			// Keep everything SuperGlue and the match pictures need.
 			// networkPixels still holds this image at network resolution.
 
-			images.previews.emplace_back(
-				static_cast<size_t>(images.preview.width) * images.preview.height * 4);
+			if (Settings::saveMatchPictures) {
+				const ImageSize preview = Function::scaleSize(network, Settings::previewScale);
+				results[i].preview.resize(static_cast<size_t>(preview.width) * preview.height * 4);
+				Function::resizeAreaRGBA(networkPixels.data(), network, results[i].preview.data(), preview);
+			}
 
-			Function::resizeAreaRGBA(networkPixels.data(), images.network,
-				images.previews.back().data(), images.preview);
+			results[i].ok = true;
+			results[i].features = std::move(features);
+		}
 
-			images.names.push_back(inputPath.stem().string());
-			images.features.push_back(std::move(features));
+		for (size_t i = 0; i < results.size(); i++) {
+			if (!results[i].ok) continue;
+			images.names.push_back(std::filesystem::path(images.paths[i]).stem().string());
+			images.features.push_back(std::move(results[i].features));
+			images.previews.push_back(std::move(results[i].preview));
 		}
 
 	} // SuperPoint is destroyed here, while the OpenGL context is still current.
@@ -285,10 +333,6 @@ namespace Pipeline
 
 		// Only a warning if this fails: the match files are still written
 		Function::createDirectory(Settings::visualizationFolder);
-
-		// Network-resolution keypoint coordinates -> preview coordinates
-		const float previewScaleX = static_cast<float>(images.preview.width) / static_cast<float>(images.network.width);
-		const float previewScaleY = static_cast<float>(images.preview.height) / static_cast<float>(images.network.height);
 
 
 		// ---------Match Image Pairs---------
@@ -337,13 +381,24 @@ namespace Pipeline
 					continue;   // pictures off, or features were reused (no thumbnails)
 				}
 
+				// The side-by-side picture needs two photos of the same size
+				const ImageSize network{ images.features[a].imageWidth, images.features[a].imageHeight };
+				if (images.features[b].imageWidth != network.width || images.features[b].imageHeight != network.height) {
+					continue;
+				}
+
+				// Network-resolution keypoint coordinates -> preview coordinates
+				const ImageSize preview = Function::scaleSize(network, Settings::previewScale);
+				const float previewScaleX = static_cast<float>(preview.width) / static_cast<float>(network.width);
+				const float previewScaleY = static_cast<float>(preview.height) / static_cast<float>(network.height);
+
 				// Match picture (.jpg)
 				const std::filesystem::path picturePath =
 					std::filesystem::path(Settings::visualizationFolder) / (pairName + "_matches.jpg");
 
 				if (Function::saveMatchVisualization(picturePath.string(),
 					images.previews[a].data(), images.previews[b].data(),
-					images.preview, previewScaleX, previewScaleY,
+					preview, previewScaleX, previewScaleY,
 					images.features[a], images.features[b], matches)) {
 
 					std::cout << "Match picture saved: " << picturePath.string() << std::endl;

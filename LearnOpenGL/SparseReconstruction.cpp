@@ -17,6 +17,7 @@
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <iterator>
 #include <map>
 #include <random>
 #include <unordered_map>
@@ -221,6 +222,10 @@ namespace
         void grow();
         bool finish();
 
+        // Focal length after bundle adjustment / the one the poses were made with.
+        double focalScale() const { return focalScaleTotal; }
+        int registered() const { return registeredCount(); }
+
     private:
 
         struct Correspondence
@@ -254,7 +259,9 @@ namespace
         std::vector<int> pointOfTrack;                   // track -> model.points index, -1 = none
 
         std::vector<int> failures;                       // failed registration attempts per camera
+        std::vector<int> visibleAtFailure;               // model points it saw at its last failed attempt
         int registeredAtLastAdjustment = 0;
+        double focalScaleTotal = 1.0;
         std::mt19937 random{ 12345u };
     };
 
@@ -345,30 +352,59 @@ namespace
             return id;
         };
 
-        for (const PoseEdge& edge : edges) {
+        // A track may see each photo once. One wrong match would join two tracks
+        // that both see the same photo; that join is refused instead of throwing
+        // the merged track away, which with densely matched photos (video, all
+        // pairs) would lose most of the points. The pairs with the most verified
+        // points go first, so the most reliable matches shape the tracks.
+        std::vector<size_t> order(edges.size());
+        for (size_t e = 0; e < order.size(); e++) order[e] = e;
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            return edges[a].pose.points.size() > edges[b].pose.points.size();
+        });
+
+        std::vector<std::vector<int>> members;   // per root: its nodes, sorted by camera
+        size_t refused = 0;
+
+        auto memberNode = [&](int camera, uint32_t feature) {
+            const int id = node(camera, feature);
+            if (id >= static_cast<int>(members.size())) members.push_back({ id });
+            return id;
+        };
+
+        auto byCamera = [&](int a, int b) { return nodes[a].camera < nodes[b].camera; };
+
+        for (size_t e : order) {
+            const PoseEdge& edge = edges[e];
             for (const ReconstructedPoint& point : edge.pose.points) {
-                unionFind.unite(node(edge.camera0, point.index0), node(edge.camera1, point.index1));
+                const int n0 = memberNode(edge.camera0, point.index0);
+                const int n1 = memberNode(edge.camera1, point.index1);
+                const int a = unionFind.find(n0);
+                const int b = unionFind.find(n1);
+                if (a == b) continue;
+
+                std::vector<int> merged;
+                std::merge(members[a].begin(), members[a].end(), members[b].begin(), members[b].end(),
+                    std::back_inserter(merged), byCamera);
+
+                bool conflict = false;
+                for (size_t i = 1; i < merged.size() && !conflict; i++) {
+                    conflict = nodes[merged[i]].camera == nodes[merged[i - 1]].camera;
+                }
+                if (conflict) { refused++; continue; }
+
+                unionFind.unite(a, b);
+                const int root = unionFind.find(a);
+                members[a].clear();
+                members[b].clear();
+                members[root] = std::move(merged);
             }
         }
 
-        std::unordered_map<int, std::vector<TrackObservation>> groups;
-        for (int id = 0; id < static_cast<int>(nodes.size()); id++) groups[unionFind.find(id)].push_back(nodes[id]);
-
-        int conflicting = 0;
-        for (auto& [root, group] : groups) {
-            std::sort(group.begin(), group.end(), [](const TrackObservation& a, const TrackObservation& b) {
-                return a.camera != b.camera ? a.camera < b.camera : a.feature < b.feature;
-            });
-
-            bool conflict = false;
-            for (size_t i = 1; i < group.size(); i++) {
-                if (group[i].camera == group[i - 1].camera) { conflict = true; break; }
-            }
-            if (conflict) { conflicting++; continue; }
-
+        for (const std::vector<int>& group : members) {
             std::vector<TrackObservation> track;
-            for (const TrackObservation& o : group) {
-                if (o.feature < features[o.camera].count()) track.push_back(o);
+            for (int id : group) {
+                if (nodes[id].feature < features[nodes[id].camera].count()) track.push_back(nodes[id]);
             }
             if (track.size() < 2) continue;
 
@@ -380,19 +416,24 @@ namespace
         pointOfTrack.assign(tracks.size(), -1);
 
         std::cout << "Sparse: " << edges.size() << " pairwise poses, " << model.cameras.size() << " images, "
-            << tracks.size() << " tracks (" << conflicting << " inconsistent dropped)" << std::endl;
+            << tracks.size() << " tracks (" << refused << " contradicting matches ignored)" << std::endl;
 
         return !tracks.empty();
     }
 
 
-    // Starts the model from the pair with the most verified points among
-    // those whose rays meet at a useful angle.
+    // Starts the model from a pair with many verified points whose rays meet at
+    // a wide angle (depth is then well determined). A pair whose points mostly
+    // fail triangulation has a bad pose, so the next best one is tried.
     bool Reconstruction::initialize()
     {
-        int best = -1;
-        size_t bestCount = 0;
-        double bestAngle = 0.0;
+        struct Candidate
+        {
+            int edge;
+            double angle;
+            double score;
+        };
+        std::vector<Candidate> candidates;
 
         for (int e = 0; e < static_cast<int>(edges.size()); e++) {
             const PoseResult& pose = edges[e].pose;
@@ -419,33 +460,52 @@ namespace
             std::nth_element(angles.begin(), angles.begin() + static_cast<std::ptrdiff_t>(angles.size() / 2), angles.end());
             const double angle = angles[angles.size() / 2];
 
-            if (angle >= config.minInitialAngle && pose.points.size() > bestCount) {
-                best = e;
-                bestCount = pose.points.size();
-                bestAngle = angle;
+            // Beyond 15 degrees a wider angle adds little
+            if (angle >= config.minInitialAngle) {
+                candidates.push_back({ e, angle, static_cast<double>(pose.points.size()) * std::min(angle, 15.0) });
             }
         }
 
-        if (best < 0) {
+        if (candidates.empty())
+ {
             std::cout << "ERROR: no pair has a median triangulation angle of at least "
                 << config.minInitialAngle << " degrees." << std::endl;
             return false;
         }
 
-        const PoseEdge& edge = edges[best];
-        Camera& c0 = cameras[edge.camera0];
-        Camera& c1 = cameras[edge.camera1];
+        std::sort(candidates.begin(), candidates.end(),
+            [](const Candidate& a, const Candidate& b) { return a.score > b.score; });
+        if (candidates.size() > 30) candidates.resize(30);
 
-        c0.registered = true;
-        c1.registered = true;
-        for (int i = 0; i < 9; i++) c1.R[i] = edge.pose.R[i];
-        for (int i = 0; i < 3; i++) c1.t[i] = edge.pose.t[i];
+        auto start = [&](const Candidate& candidate) {
+            const PoseEdge& edge = edges[candidate.edge];
+            model.points.clear();
+            std::fill(pointOfTrack.begin(), pointOfTrack.end(), -1);
+            for (Camera& c : cameras) c.registered = false;
 
-        const int created = triangulateTracksOf(edge.camera1);
+            Camera& c0 = cameras[edge.camera0];
+            Camera& c1 = cameras[edge.camera1];
+            c0.registered = c1.registered = true;
+            c0.R = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+            c0.t = {};
+            for (int i = 0; i < 9; i++) c1.R[i] = edge.pose.R[i];
+            for (int i = 0; i < 3; i++) c1.t[i] = edge.pose.t[i];
+            return triangulateTracksOf(edge.camera1);
+        };
 
+        size_t chosen = 0;
+        int created = 0;
+        for (size_t i = 0; i < candidates.size(); i++) {
+            const int count = start(candidates[i]);
+            if (count > created) { created = count; chosen = i; }
+            if (count >= 30 && count * 2 >= static_cast<int>(edges[candidates[i].edge].pose.points.size())) break;
+        }
+        created = start(candidates[chosen]);
+
+        const PoseEdge& edge = edges[candidates[chosen].edge];
         std::cout << "Sparse: initial pair '" << model.cameras[edge.camera0].name << "' - '"
-            << model.cameras[edge.camera1].name << "', " << bestCount << " verified points, median angle "
-            << bestAngle << " deg, " << created << " points triangulated" << std::endl;
+            << model.cameras[edge.camera1].name << "', " << edge.pose.points.size() << " verified points, median angle "
+            << candidates[chosen].angle << " deg, " << created << " points triangulated" << std::endl;
 
         if (created < config.minCorrespondences) {
             std::cout << "ERROR: the initial pair gave too few points." << std::endl;
@@ -484,77 +544,90 @@ namespace
         }
         if (views.size() < 2) return false;
 
-        // Relative to the first view's centre, for conditioning.
-        const Vec3 origin = centre(cameras[views[0].camera]);
+        const size_t allViews = views.size();
 
-        std::array<double, 16> AtA{};
-        for (const TrackObservation& o : views) {
-            const Camera& c = cameras[o.camera];
-            const Keypoint& kp = features[o.camera].keypoints[o.feature];
-            const double xn = (kp.x - c.cx) / c.fx;
-            const double yn = (kp.y - c.cy) / c.fy;
+        for (;;) {
+            // Relative to the first view's centre, for conditioning.
+            const Vec3 origin = centre(cameras[views[0].camera]);
 
-            // P = [R | t + R origin] in the shifted frame
-            const Vec3 Ro = multiply(c.R, origin);
-            double P[12];
-            for (int r = 0; r < 3; r++) {
-                for (int k = 0; k < 3; k++) P[r * 4 + k] = c.R[r * 3 + k];
-                P[r * 4 + 3] = c.t[r] + Ro[r];
+            std::array<double, 16> AtA{};
+            for (const TrackObservation& o : views) {
+                const Camera& c = cameras[o.camera];
+                const Keypoint& kp = features[o.camera].keypoints[o.feature];
+                const double xn = (kp.x - c.cx) / c.fx;
+                const double yn = (kp.y - c.cy) / c.fy;
+
+                // P = [R | t + R origin] in the shifted frame
+                const Vec3 Ro = multiply(c.R, origin);
+                double P[12];
+                for (int r = 0; r < 3; r++) {
+                    for (int k = 0; k < 3; k++) P[r * 4 + k] = c.R[r * 3 + k];
+                    P[r * 4 + 3] = c.t[r] + Ro[r];
+                }
+
+                double rows[2][4];
+                for (int k = 0; k < 4; k++) {
+                    rows[0][k] = xn * P[8 + k] - P[0 + k];
+                    rows[1][k] = yn * P[8 + k] - P[4 + k];
+                }
+
+                // Normalise each row so every view weighs the same
+                for (auto& row : rows) {
+                    const double n = std::sqrt(row[0] * row[0] + row[1] * row[1] + row[2] * row[2] + row[3] * row[3]);
+                    if (n > 0.0) for (double& v : row) v /= n;
+                    for (int i = 0; i < 4; i++)
+                        for (int j = 0; j < 4; j++) AtA[i * 4 + j] += row[i] * row[j];
+                }
             }
 
-            double rows[2][4];
-            for (int k = 0; k < 4; k++) {
-                rows[0][k] = xn * P[8 + k] - P[0 + k];
-                rows[1][k] = yn * P[8 + k] - P[4 + k];
+            const std::array<double, 4> h = smallestEigenvector4(AtA);
+            if (std::fabs(h[3]) < 1e-12) return false;
+
+            const Vec3 X = { h[0] / h[3] + origin[0], h[1] / h[3] + origin[1], h[2] / h[3] + origin[2] };
+
+            // One wrong match must not cost the whole point: drop the worst view
+            // and solve again, as long as at least half of the views remain.
+            double errorSum = 0.0, worst = 0.0;
+            size_t worstView = 0;
+            for (size_t i = 0; i < views.size(); i++) {
+                const Keypoint& kp = features[views[i].camera].keypoints[views[i].feature];
+                double e = reprojection(cameras[views[i].camera], X, kp.x, kp.y);
+                if (e < 0.0) e = 1e9;   // behind the camera
+                if (e > worst) { worst = e; worstView = i; }
+                errorSum += e;
+            }
+            if (worst > config.maxReprojectionError) {
+                if (views.size() < 3 || 2 * (views.size() - 1) < allViews) return false;
+                views.erase(views.begin() + static_cast<std::ptrdiff_t>(worstView));
+                continue;
             }
 
-            // Normalise each row so every view weighs the same
-            for (auto& row : rows) {
-                const double n = std::sqrt(row[0] * row[0] + row[1] * row[1] + row[2] * row[2] + row[3] * row[3]);
-                if (n > 0.0) for (double& v : row) v /= n;
-                for (int i = 0; i < 4; i++)
-                    for (int j = 0; j < 4; j++) AtA[i * 4 + j] += row[i] * row[j];
+            double maxAngle = 0.0;
+            for (size_t i = 0; i < views.size(); i++) {
+                const Vec3 a0 = centre(cameras[views[i].camera]);
+                const Vec3 a = { X[0] - a0[0], X[1] - a0[1], X[2] - a0[2] };
+                for (size_t j = i + 1; j < views.size(); j++) {
+                    const Vec3 b0 = centre(cameras[views[j].camera]);
+                    const Vec3 b = { X[0] - b0[0], X[1] - b0[1], X[2] - b0[2] };
+                    const double na = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+                    const double nb = std::sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
+                    const double c = std::clamp((a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (na * nb), -1.0, 1.0);
+                    maxAngle = std::max(maxAngle, std::acos(c) * 180.0 / kPi);
+                }
             }
+            if (maxAngle < config.minTriangulationAngle) return false;
+
+            SparsePoint point;
+            point.x = static_cast<float>(X[0]);
+            point.y = static_cast<float>(X[1]);
+            point.z = static_cast<float>(X[2]);
+            point.meanError = static_cast<float>(errorSum / static_cast<double>(views.size()));
+            point.observations = views;
+
+            pointOfTrack[track] = static_cast<int>(model.points.size());
+            model.points.push_back(std::move(point));
+            return true;
         }
-
-        const std::array<double, 4> h = smallestEigenvector4(AtA);
-        if (std::fabs(h[3]) < 1e-12) return false;
-
-        const Vec3 X = { h[0] / h[3] + origin[0], h[1] / h[3] + origin[1], h[2] / h[3] + origin[2] };
-
-        double errorSum = 0.0;
-        for (const TrackObservation& o : views) {
-            const Keypoint& kp = features[o.camera].keypoints[o.feature];
-            const double e = reprojection(cameras[o.camera], X, kp.x, kp.y);
-            if (e < 0.0 || e > config.maxReprojectionError) return false;
-            errorSum += e;
-        }
-
-        double maxAngle = 0.0;
-        for (size_t i = 0; i < views.size(); i++) {
-            const Vec3 a0 = centre(cameras[views[i].camera]);
-            const Vec3 a = { X[0] - a0[0], X[1] - a0[1], X[2] - a0[2] };
-            for (size_t j = i + 1; j < views.size(); j++) {
-                const Vec3 b0 = centre(cameras[views[j].camera]);
-                const Vec3 b = { X[0] - b0[0], X[1] - b0[1], X[2] - b0[2] };
-                const double na = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
-                const double nb = std::sqrt(b[0] * b[0] + b[1] * b[1] + b[2] * b[2]);
-                const double c = std::clamp((a[0] * b[0] + a[1] * b[1] + a[2] * b[2]) / (na * nb), -1.0, 1.0);
-                maxAngle = std::max(maxAngle, std::acos(c) * 180.0 / kPi);
-            }
-        }
-        if (maxAngle < config.minTriangulationAngle) return false;
-
-        SparsePoint point;
-        point.x = static_cast<float>(X[0]);
-        point.y = static_cast<float>(X[1]);
-        point.z = static_cast<float>(X[2]);
-        point.meanError = static_cast<float>(errorSum / static_cast<double>(views.size()));
-        point.observations = views;
-
-        pointOfTrack[track] = static_cast<int>(model.points.size());
-        model.points.push_back(std::move(point));
-        return true;
     }
 
 
@@ -855,10 +928,15 @@ namespace
             ba.maxIterations = 15;
         }
 
+        // An estimated focal length is refined with the cameras, once there are
+        // enough of them to tell it apart from the scene's depth.
+        ba.refineFocal = config.refineFocal && registeredCount() >= config.minCamerasForFocal;
+
         syncToModel();
 
         BundleAdjustmentReport report;
         if (!bundleAdjust(model, features, ba, report)) return;
+        focalScaleTotal *= report.focalScale;
 
         // A camera left without observations is no longer registered.
         for (size_t c = 0; c < cameras.size(); c++) {
@@ -888,6 +966,7 @@ namespace
         for (;;) {
             // ---- the unregistered camera that sees the most model points ----
             std::vector<int> visible(cameras.size(), 0);
+            visibleAtFailure.resize(cameras.size(), 0);
 
             for (const SparsePoint& point : model.points) {
                 const auto found = trackOf.find(key(point.observations.front().camera, point.observations.front().feature));
@@ -899,7 +978,9 @@ namespace
 
             int next = -1;
             for (int c = 0; c < static_cast<int>(cameras.size()); c++) {
-                if (cameras[c].registered || failures[c] >= 2 || visible[c] < config.minCorrespondences) continue;
+                if (cameras[c].registered || failures[c] >= 1000 || visible[c] < config.minCorrespondences) continue;
+                // After two failures, only try again once it sees clearly more of the model.
+                if (failures[c] >= 2 && visible[c] < visibleAtFailure[c] * 5 / 4 + 1) continue;
                 if (next < 0 || visible[c] > visible[next]) next = c;
             }
 
@@ -912,7 +993,7 @@ namespace
                 if (closest >= 0) {
                     std::cout << "Sparse: stopped; the best remaining camera '" << model.cameras[closest].name
                         << "' sees " << visible[closest] << " model points (needs " << config.minCorrespondences
-                        << (failures[closest] >= 2 ? ", and failed twice" : "") << ")" << std::endl;
+                        << (failures[closest] >= 2 ? ", and could not be placed" : "") << ")" << std::endl;
                 }
                 break;
             }
@@ -920,6 +1001,7 @@ namespace
             int inliers = 0;
             if (!registerCamera(next, inliers)) {
                 failures[next]++;
+                visibleAtFailure[next] = visible[next];
                 std::cout << "Sparse: could not register '" << model.cameras[next].name << "' ("
                     << visible[next] << " points visible)" << std::endl;
                 continue;
@@ -980,12 +1062,40 @@ bool runSparseReconstructionMode()
 {
     std::cout << "\n=============== Sparse Reconstruction Mode ===============" << std::endl;
 
-    SparseReconstructionConfig config;
-    Reconstruction reconstruction(config);
+    bool saved = false;
 
-    const bool ok = reconstruction.load() && reconstruction.initialize();
-    if (ok) reconstruction.grow();
-    const bool saved = ok && reconstruction.finish();
+    // With an estimated focal length the pairwise poses are only as good as the
+    // estimate. When the reconstruction moves it noticeably, the poses are made
+    // again with the refined value and the model is rebuilt from them.
+    constexpr int maxPasses = 3;
+
+    for (int pass = 1; pass <= maxPasses; pass++) {
+        double ratio = 0.0;
+        const bool estimated = loadEstimatedFocal(ratio);
+
+        SparseReconstructionConfig config;
+        config.refineFocal = estimated;
+
+        Reconstruction reconstruction(config);
+        const bool ok = reconstruction.load() && reconstruction.initialize();
+        if (ok) reconstruction.grow();
+        saved = ok && reconstruction.finish();
+
+        if (!saved || !estimated) break;
+
+        const double refined = ratio * reconstruction.focalScale();
+        std::cout << "Focal: " << ratio * 43.2666 << " mm refined to " << refined * 43.2666
+            << " mm (35 mm equivalent)" << std::endl;
+
+        if (std::fabs(reconstruction.focalScale() - 1.0) < 0.02 || pass == maxPasses) break;
+        if (refined < 0.2 || refined > 8.0) {
+            std::cout << "WARNING: that focal length is not plausible; pass --focal35 <mm> if you know it." << std::endl;
+            break;
+        }
+
+        std::cout << "Sparse: rebuilding with the refined focal length (pass " << pass + 1 << ")" << std::endl;
+        if (!runPoseMode(refined)) break;
+    }
 
     std::cout << "==========================================================" << std::endl;
     return saved;

@@ -1,0 +1,81 @@
+#version 430
+
+// Detector head training: softmax cross-entropy over the 65 classes of a cell.
+// Writes the loss of every cell and dLoss/dLogits = (softmax - one-hot) * uInvScale.
+// Labels: 0..63 = keypoint position in the 8x8 cell, 64 = no keypoint.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer LogitsBuffer { float Logits[]; };
+layout(std430, binding = 1) readonly buffer LabelBuffer { int Labels[]; };
+layout(std430, binding = 2) writeonly buffer DLogitsBuffer { float DLogits[]; };
+layout(std430, binding = 3) writeonly buffer LossBuffer { float Loss[]; };
+
+// Summed over all the samples of a batch
+layout(std430, binding = 4) buffer StatsBuffer
+{
+    uint HitCount;          // labelled cells whose top class is the label
+    uint LabelledCount;
+    uint FalseAlarmCount;   // unlabelled cells whose top class is a keypoint
+    uint UnlabelledCount;
+};
+
+layout(location = 0) uniform int uCells;
+layout(location = 1) uniform float uInvScale;
+
+const int kClasses = 65;
+const int kDustbin = 64;
+
+
+void main()
+{
+    int cell = int(gl_GlobalInvocationID.x);
+
+    if (cell >= uCells)
+        return;
+
+    int label = Labels[cell];
+
+    if (label < 0 || label > kDustbin)
+        label = kDustbin;
+
+    int best = 0;
+    float maxLogit = Logits[cell];
+
+    for (int k = 1; k < kClasses; k++)
+    {
+        float value = Logits[k * uCells + cell];
+
+        if (value > maxLogit)
+        {
+            maxLogit = value;
+            best = k;
+        }
+    }
+
+    // Shifted by the maximum, so exp() cannot overflow
+    float sumExp = 0.0;
+
+    for (int k = 0; k < kClasses; k++)
+        sumExp += exp(Logits[k * uCells + cell] - maxLogit);
+
+    for (int k = 0; k < kClasses; k++)
+    {
+        float probability = exp(Logits[k * uCells + cell] - maxLogit) / sumExp;
+
+        DLogits[k * uCells + cell] = (probability - (k == label ? 1.0 : 0.0)) * uInvScale;
+    }
+
+    Loss[cell] = log(sumExp) + maxLogit - Logits[label * uCells + cell];
+
+    if (label != kDustbin)
+    {
+        atomicAdd(LabelledCount, 1u);
+        if (best == label) atomicAdd(HitCount, 1u);
+    }
+    else
+    {
+        atomicAdd(UnlabelledCount, 1u);
+        if (best != kDustbin) atomicAdd(FalseAlarmCount, 1u);
+    }
+}

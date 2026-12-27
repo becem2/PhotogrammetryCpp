@@ -118,6 +118,8 @@ namespace
                 case 0xA405: info.focal35 = value; info.hasFocal35 = value > 0.0; break;
                 case 0xA002: info.pixelWidth = static_cast<int>(value); break;
                 case 0xA003: info.pixelHeight = static_cast<int>(value); break;
+                case 0xA20E: info.focalPlaneXResolution = value; break;
+                case 0xA210: info.focalPlaneUnit = static_cast<int>(value); break;
                 default: break;
             }
         }
@@ -213,49 +215,53 @@ bool readExif(const std::string& path, ExifInfo& info)
 }
 
 
-bool intrinsicsFromExif(const std::string& path, int sourceWidth, int sourceHeight,
-    double scaleX, double scaleY, Intrinsics& intrinsics)
+double focalRatioFromExif(const std::string& path, int sourceWidth, int sourceHeight)
 {
-    if (sourceWidth <= 0 || sourceHeight <= 0 || scaleX <= 0.0 || scaleY <= 0.0) return false;
-
     ExifInfo info;
 
-    if (!readExif(path, info)) {
-        std::cerr << "Exif: no EXIF found in '" << path << "'" << std::endl;
-        return false;
-    }
-
-    double focal = 0.0;
-    const char* source = "";
-
-    if (info.hasFocal35 && info.focal35 > 0.0) {
-        focal = info.focal35;
-        source = "FocalLengthIn35mmFilm";
-    } else if (info.hasFocal && info.focal > 0.0) {
-        focal = info.focal;
-        source = "FocalLength (36 mm sensor assumed)";
-    } else {
-        std::cerr << "Exif: no focal length tag in '" << path << "'" << std::endl;
-        return false;
-    }
+    if (sourceWidth <= 0 || sourceHeight <= 0 || !readExif(path, info)) return 0.0;
 
     // The 35 mm equivalent is defined on the diagonal (43.27 mm), which also
-    // holds for 4:3 and 16:9 sensors. For 3:2 it equals (f / 36) * longSide.
+    // holds for 4:3 and 16:9 sensors.
+    if (info.hasFocal35) return info.focal35 / 43.2666;
+
+    // Physical focal length: only usable with the sensor's pixel density.
+    // Assuming a full-frame sensor instead would be wrong by 1.5x (APS-C) to
+    // 7x (phones), so without the density the focal length counts as unknown.
+    double unit = 0.0;   // millimetres
+    switch (info.focalPlaneUnit) {
+        case 2: unit = 25.4; break;
+        case 3: unit = 10.0; break;
+        case 4: unit = 1.0; break;
+        case 5: unit = 0.001; break;
+        default: break;
+    }
+
+    if (info.hasFocal && info.focalPlaneXResolution > 0.0 && unit > 0.0 && info.pixelWidth > 0 && info.pixelHeight > 0) {
+        const double pixels = info.focal * info.focalPlaneXResolution / unit;
+        return pixels / std::hypot(static_cast<double>(info.pixelWidth), static_cast<double>(info.pixelHeight));
+    }
+
+    return 0.0;
+}
+
+
+Intrinsics intrinsicsFromFocalRatio(double focalRatio, int sourceWidth, int sourceHeight,
+    int networkWidth, int networkHeight)
+{
     const double w = static_cast<double>(sourceWidth);
     const double h = static_cast<double>(sourceHeight);
-    const double focalPixels = (focal / 43.2666) * std::sqrt(w * w + h * h);
+    const double focalPixels = focalRatio * std::hypot(w, h);
 
     // Square source pixels; the network image is scaled per axis.
-    intrinsics.fx = focalPixels * scaleX;
-    intrinsics.fy = focalPixels * scaleY;
+    Intrinsics intrinsics;
+    intrinsics.fx = focalPixels * networkWidth / w;
+    intrinsics.fy = focalPixels * networkHeight / h;
 
     // Keypoints are integer pixel indices (pixel centres), so the image
     // centre sits half a pixel before size / 2.
-    intrinsics.cx = 0.5 * w * scaleX - 0.5;
-    intrinsics.cy = 0.5 * h * scaleY - 0.5;
+    intrinsics.cx = 0.5 * networkWidth - 0.5;
+    intrinsics.cy = 0.5 * networkHeight - 0.5;
 
-    std::cout << "Exif: " << source << " = " << focal << " mm, fx = " << intrinsics.fx
-        << ", fy = " << intrinsics.fy << " (network pixels)" << std::endl;
-
-    return intrinsics.valid();
+    return intrinsics;
 }

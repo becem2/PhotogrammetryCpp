@@ -416,7 +416,8 @@ unsigned int Function::loadTexture(const char* path)
         std::cout << "Texture failed to load at path: "
             << path << std::endl;
 
-        stbi_image_free(data);
+        glDeleteTextures(1, &textureID);
+        textureID = 0;
     }
 
     return textureID;

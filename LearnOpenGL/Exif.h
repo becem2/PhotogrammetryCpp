@@ -31,21 +31,22 @@ struct ExifInfo
 
     int pixelWidth = 0;         // PixelXDimension (0xA002)
     int pixelHeight = 0;        // PixelYDimension (0xA003)
+
+    double focalPlaneXResolution = 0.0;   // 0xA20E, sensor pixels per unit
+    int focalPlaneUnit = 0;               // 0xA210: 2 inch, 3 cm, 4 mm, 5 um
 };
 
 // Reads the EXIF APP1 segment of a JPEG. Returns false if there is no EXIF or
 // if the segment is malformed; individual fields may still be absent.
 bool readExif(const std::string& path, ExifInfo& info);
 
-// Builds a pinhole K from the EXIF data and the decoded image size.
-//
-// FocalLengthIn35mmFilm is preferred: f = (f35 / 43.27) * diagonalPixels.
-// If only the physical focal length is present it is treated as a full-frame
-// focal length (wrong for crop sensors). Source pixels are assumed square and
-// the principal point is the image centre.
-//
-// scaleX / scaleY convert source pixels to the coordinate system of the stored
-// keypoints (network resolution): networkWidth / sourceWidth and
-// networkHeight / sourceHeight.
-bool intrinsicsFromExif(const std::string& path, int sourceWidth, int sourceHeight,
-    double scaleX, double scaleY, Intrinsics& intrinsics);
+// Focal length as a fraction of the photo's diagonal (35 mm equivalent / 43.27).
+// The ratio does not depend on the resolution or on portrait / landscape.
+// Returns 0 when the photo has no usable focal length (no EXIF, video frame,
+// PNG, or a physical focal length without the sensor's size).
+double focalRatioFromExif(const std::string& path, int sourceWidth, int sourceHeight);
+
+// Pinhole K in keypoint coordinates (network resolution), with square source
+// pixels and the principal point at the image centre.
+Intrinsics intrinsicsFromFocalRatio(double focalRatio, int sourceWidth, int sourceHeight,
+    int networkWidth, int networkHeight);

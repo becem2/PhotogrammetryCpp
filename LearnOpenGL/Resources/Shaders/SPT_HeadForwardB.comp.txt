@@ -1,0 +1,33 @@
+#version 430
+
+// Detector head training, forward pass 2: convPb (1x1, 256 -> 65).
+// One work item per cell (x) and class (y). Logits[class * cells + cell].
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(std430, binding = 0) readonly buffer WeightBuffer { float Weights[]; };
+layout(std430, binding = 1) readonly buffer BiasBuffer { float Biases[]; };
+layout(std430, binding = 2) readonly buffer HiddenBuffer { float Hidden[]; };
+layout(std430, binding = 3) writeonly buffer LogitsBuffer { float Logits[]; };
+
+layout(location = 0) uniform int uCells;
+
+const int kHidden = 256;
+const int kClasses = 65;
+
+
+void main()
+{
+    int cell = int(gl_GlobalInvocationID.x);
+    int k = int(gl_GlobalInvocationID.y);
+
+    if (cell >= uCells || k >= kClasses)
+        return;
+
+    float sum = Biases[k];
+
+    for (int h = 0; h < kHidden; h++)
+        sum += Weights[k * kHidden + h] * Hidden[h * uCells + cell];
+
+    Logits[k * uCells + cell] = sum;
+}

@@ -1,0 +1,44 @@
+#version 430
+
+// Detector head training, forward pass 1: convPa (3x3, 128 -> 256) + ReLU.
+// One work item per cell and output channel. Hidden[channel * cells + cell].
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(r32f, binding = 0) readonly uniform image2DArray uFeatures;
+
+layout(std430, binding = 0) readonly buffer WeightBuffer { float Weights[]; };
+layout(std430, binding = 1) readonly buffer BiasBuffer { float Biases[]; };
+layout(std430, binding = 2) writeonly buffer HiddenBuffer { float Hidden[]; };
+
+const int kInput = 128;
+const int kOutput = 256;
+
+
+void main()
+{
+    ivec2 size = imageSize(uFeatures).xy;
+    ivec2 cell = ivec2(gl_GlobalInvocationID.xy);
+    int o = int(gl_GlobalInvocationID.z);
+
+    if (cell.x >= size.x || cell.y >= size.y || o >= kOutput)
+        return;
+
+    float sum = Biases[o];
+
+    for (int i = 0; i < kInput; i++)
+    {
+        for (int ky = 0; ky < 3; ky++)
+        {
+            for (int kx = 0; kx < 3; kx++)
+            {
+                ivec2 p = cell + ivec2(kx - 1, ky - 1);
+
+                if (p.x >= 0 && p.x < size.x && p.y >= 0 && p.y < size.y)
+                    sum += Weights[((o * kInput + i) * 3 + ky) * 3 + kx] * imageLoad(uFeatures, ivec3(p, i)).r;
+            }
+        }
+    }
+
+    Hidden[o * size.x * size.y + cell.y * size.x + cell.x] = max(sum, 0.0);
+}

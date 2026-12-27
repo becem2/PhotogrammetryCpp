@@ -166,6 +166,7 @@
     <ClCompile Include="BundleAdjustment.cpp" />
     <ClCompile Include="SparseReconstruction.cpp" />
     <ClCompile Include="FullPipeline.cpp" />
+    <ClCompile Include="Video.cpp" />
     <ClCompile Include="Viewer.cpp" />
     <ClCompile Include="GaussianSplatting.cpp" />
     <ClCompile Include="glad.c" />
@@ -202,6 +203,7 @@
     <ClInclude Include="BundleAdjustment.h" />
     <ClInclude Include="SparseReconstruction.h" />
     <ClInclude Include="FullPipeline.h" />
+    <ClInclude Include="Video.h" />
     <ClInclude Include="Viewer.h" />
     <ClInclude Include="GaussianSplatting.h" />
     <ClInclude Include="Pipeline.h" />

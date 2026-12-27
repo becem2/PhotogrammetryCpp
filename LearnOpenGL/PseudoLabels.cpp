@@ -74,7 +74,8 @@ namespace
 
             if (std::abs(A[pivot][col]) < 1e-12) return false;
 
-            std::swap_ranges(A[col], A[col] + 9, A[pivot]);
+            // swap_ranges on one and the same row is undefined (Debug builds abort)
+            if (pivot != col) std::swap_ranges(A[col], A[col] + 9, A[pivot]);
 
             for (int r = 0; r < 8; r++) {
                 if (r == col) continue;

@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 // 3D Gaussian Splatting (Kerbl et al. 2023) on OpenGL 4.3 compute shaders.
@@ -28,11 +29,23 @@ struct GaussianCamera
 };
 
 // Grow-only shader storage buffer. ensure() discards the contents when it
-// has to reallocate.
+// has to reallocate. Owns the GL buffer: it is deleted with the object, so the
+// object must not outlive the GL context.
 struct GpuBuffer
 {
     GLuint id = 0;
     size_t capacity = 0;
+
+    GpuBuffer() = default;
+    ~GpuBuffer() { release(); }
+    GpuBuffer(GpuBuffer&& other) noexcept
+        : id(std::exchange(other.id, 0)), capacity(std::exchange(other.capacity, 0)) {}
+    GpuBuffer& operator=(GpuBuffer&& other) noexcept
+    {
+        std::swap(id, other.id);
+        std::swap(capacity, other.capacity);
+        return *this;
+    }
 
     void ensure(size_t bytes);
     void release();
@@ -43,6 +56,11 @@ struct GpuBuffer
 class GaussianRasterizer
 {
 public:
+    GaussianRasterizer() = default;
+    ~GaussianRasterizer() { release(); }
+    GaussianRasterizer(const GaussianRasterizer&) = delete;
+    GaussianRasterizer& operator=(const GaussianRasterizer&) = delete;
+
     bool initialize();
     void release();
 

@@ -1,6 +1,7 @@
 #define NOMINMAX
 #include "GaussianSplatting.h"
 
+#include "Function.h"
 #include "Settings.h"
 #include "Triangulation.h"
 #include "BundleAdjustment.h"
@@ -645,6 +646,11 @@ namespace
     class GpuLoss
     {
     public:
+        GpuLoss() = default;
+        ~GpuLoss() { release(); }
+        GpuLoss(const GpuLoss&) = delete;
+        GpuLoss& operator=(const GpuLoss&) = delete;
+
         bool initialize()
         {
             blurH = compileGaussianShader("GS_SsimBlurH.comp.txt");
@@ -656,7 +662,10 @@ namespace
 
         void release()
         {
-            for (GLuint p : { blurH, blurV, gradH, gradV }) if (p) glDeleteProgram(p);
+            for (GLuint* p : { &blurH, &blurV, &gradH, &gradV }) {
+                if (*p) glDeleteProgram(*p);
+                *p = 0;
+            }
             for (GpuBuffer* b : { &stats, &partials, &blurred, &ssimMap, &l1Map, &gradImage }) b->release();
         }
 
@@ -783,7 +792,7 @@ namespace
     struct TrainingConfig
     {
         int iterations = 30000;
-        int maxLongSide = 1600;          // photos are box-downsampled by an integer factor to fit
+        int maxLongSide = 1600;          // photos are scaled down so their longer side fits
         int testEvery = 8;               // every 8th registered camera is held out for evaluation
         float lambdaDssim = 0.2f;
 
@@ -822,7 +831,7 @@ namespace
     {
         std::string name;
         GaussianCamera camera;
-        uint32_t targetIndex = 0;          // training views: slot in the target buffer
+        uint32_t targetOffset = 0;         // training views: first pixel in the target buffer
         std::vector<float> photo;          // test views: 3 floats per pixel
     };
 
@@ -836,37 +845,30 @@ namespace
         return {};
     }
 
-    // Loads a photo and box-downsamples it by an integer factor.
-    bool loadPhoto(const std::string& path, int factor, int& width, int& height, std::vector<float>& rgb,
-        int& originalWidth, int& originalHeight)
+    // Loads a photo and area-averages it down so its longer side is at most
+    // maxLongSide. Every photo keeps its own size and shape.
+    bool loadPhoto(const std::string& path, int maxLongSide, int& width, int& height, std::vector<float>& rgb)
     {
         int w = 0, h = 0, channels = 0;
-        unsigned char* data = stbi_load(path.c_str(), &w, &h, &channels, 3);
+        unsigned char* data = stbi_load(path.c_str(), &w, &h, &channels, 4);
         if (!data) return false;
 
-        originalWidth = w;
-        originalHeight = h;
-        width = w / factor;
-        height = h / factor;
-        rgb.assign(static_cast<size_t>(width) * height * 3, 0.0f);
-        const float norm = 1.0f / (255.0f * factor * factor);
+        const double scale = std::min(1.0, static_cast<double>(maxLongSide) / std::max(w, h));
+        width = std::max(1, static_cast<int>(std::lround(w * scale)));
+        height = std::max(1, static_cast<int>(std::lround(h * scale)));
 
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                float sum[3] = {};
-                for (int dy = 0; dy < factor; ++dy) {
-                    const unsigned char* row = data + (static_cast<size_t>(y * factor + dy) * w + x * factor) * 3;
-                    for (int dx = 0; dx < factor; ++dx) {
-                        sum[0] += row[3 * dx];
-                        sum[1] += row[3 * dx + 1];
-                        sum[2] += row[3 * dx + 2];
-                    }
-                }
-                float* out = &rgb[(static_cast<size_t>(y) * width + x) * 3];
-                out[0] = sum[0] * norm;
-                out[1] = sum[1] * norm;
-                out[2] = sum[2] * norm;
-            }
+        const size_t pixels = static_cast<size_t>(width) * height;
+        std::vector<unsigned char> small;
+        const unsigned char* source = data;
+        if (width != w || height != h) {
+            small.resize(pixels * 4);
+            Function::resizeAreaRGBA(data, { w, h }, small.data(), { width, height });
+            source = small.data();
+        }
+
+        rgb.resize(pixels * 3);
+        for (size_t p = 0; p < pixels; ++p) {
+            for (int k = 0; k < 3; ++k) rgb[3 * p + k] = source[4 * p + k] / 255.0f;
         }
         stbi_image_free(data);
         return true;
@@ -918,11 +920,27 @@ namespace
     public:
         Trainer(GLFWwindow* window, const TrainingConfig& config) : window(window), config(config) {}
 
+        // The buffers, rasterizer and loss free themselves.
+        ~Trainer()
+        {
+            for (GLuint p : { adamProgram, densifyCountProgram, densifyScatterProgram, resetOpacityProgram }) {
+                if (p) glDeleteProgram(p);
+            }
+        }
+        Trainer(const Trainer&) = delete;
+        Trainer& operator=(const Trainer&) = delete;
+
         void setProfiling(bool enabled) { rasterizer.profiling = enabled; }
 
         bool run()
         {
-            if (!rasterizer.initialize() || !loss.initialize()) {
+            adamProgram = compileGaussianShader("GS_Adam.comp.txt");
+            densifyCountProgram = compileGaussianShader("GS_DensifyCount.comp.txt");
+            densifyScatterProgram = compileGaussianShader("GS_DensifyScatter.comp.txt");
+            resetOpacityProgram = compileGaussianShader("GS_ResetOpacity.comp.txt");
+
+            if (!rasterizer.initialize() || !loss.initialize()
+                || !adamProgram || !densifyCountProgram || !densifyScatterProgram || !resetOpacityProgram) {
                 std::cout << "ERROR: Gaussian splatting shaders failed to compile" << std::endl;
                 return false;
             }
@@ -931,11 +949,6 @@ namespace
             train();
             evaluate(config.iterations);
             save(config.iterations);
-
-            rasterizer.release();
-            loss.release();
-            for (GpuBuffer* b : { &params, &moments, &variances, &paramsNext, &momentsNext, &variancesNext,
-                                  &grads, &stats, &densifyCounts, &actions, &targets }) b->release();
             return true;
         }
 
@@ -944,12 +957,12 @@ namespace
         TrainingConfig config;
         GaussianRasterizer rasterizer;
         GpuLoss loss;
+        GLuint adamProgram = 0, densifyCountProgram = 0, densifyScatterProgram = 0, resetOpacityProgram = 0;
 
         std::vector<TrainingView> trainViews, testViews;
         std::vector<float> initialPoints;   // xyz rgb
         std::vector<float> backgroundSeeds; // per seed: xyz, rgb, world size of one training pixel there
         ObjectRegion objectRegion;
-        int width = 0, height = 0;
         float extent = 1.0f;
         float cameraCentroid[3] = {};
         float cameraRadius = 1.0f;
@@ -989,20 +1002,8 @@ namespace
                 return false;
             }
 
-            // Downsampling factor from the first photo.
-            std::string firstPath = findImage(model.cameras[registered[0]].name);
-            int ow = 0, oh = 0, oc = 0;
-            if (firstPath.empty() || !stbi_info(firstPath.c_str(), &ow, &oh, &oc)) {
-                std::cout << "ERROR: cannot open photo for " << model.cameras[registered[0]].name << std::endl;
-                return false;
-            }
-            int factor = std::max(1, (std::max(ow, oh) + config.maxLongSide - 1) / config.maxLongSide);
-            width = ow / factor;
-            height = oh / factor;
-            std::cout << "Training resolution " << width << " x " << height << " (photos / " << factor << ")" << std::endl;
-
             // Decode the photos in parallel.
-            struct Loaded { bool ok = false; int w = 0, h = 0, ow = 0, oh = 0; std::vector<float> rgb; };
+            struct Loaded { bool ok = false; int w = 0, h = 0; std::vector<float> rgb; };
             std::vector<Loaded> loaded(registered.size());
             std::atomic<size_t> next{ 0 };
             unsigned threads = std::max(1u, std::min(6u, std::thread::hardware_concurrency()));
@@ -1012,26 +1013,30 @@ namespace
                     for (size_t i = next++; i < registered.size(); i = next++) {
                         std::string path = findImage(model.cameras[registered[i]].name);
                         Loaded& l = loaded[i];
-                        l.ok = !path.empty() && loadPhoto(path, factor, l.w, l.h, l.rgb, l.ow, l.oh);
+                        l.ok = !path.empty() && loadPhoto(path, config.maxLongSide, l.w, l.h, l.rgb);
                     }
                 });
             }
             for (std::thread& w : workers) w.join();
 
             std::vector<uint32_t> packedTargets;
+            int smallest[2] = {}, largest[2] = {};
             std::vector<float> centres;
             std::vector<size_t> trainLoaded;   // index into loaded[] per training view
             for (size_t k = 0; k < registered.size(); ++k) {
                 const SparseCamera& c = model.cameras[registered[k]];
                 Loaded& l = loaded[k];
-                if (!l.ok || l.w != width || l.h != height) {
-                    std::cout << "WARNING: skipping " << c.name << " (photo missing or different size)" << std::endl;
+                if (!l.ok) {
+                    std::cout << "WARNING: skipping " << c.name << " (photo missing or unreadable)" << std::endl;
                     continue;
                 }
 
+                if (largest[0] == 0 || l.w * l.h < smallest[0] * smallest[1]) { smallest[0] = l.w; smallest[1] = l.h; }
+                if (l.w * l.h > largest[0] * largest[1]) { largest[0] = l.w; largest[1] = l.h; }
+
                 // Network pixels -> training pixels (pixel edges scale linearly).
                 double networkWidth = 2.0 * (c.cx + 0.5), networkHeight = 2.0 * (c.cy + 0.5);
-                double sx = l.ow / (networkWidth * factor), sy = l.oh / (networkHeight * factor);
+                double sx = l.w / networkWidth, sy = l.h / networkHeight;
 
                 TrainingView view;
                 view.name = c.name;
@@ -1041,8 +1046,8 @@ namespace
                 view.camera.fy = static_cast<float>(c.fy * sy);
                 view.camera.cx = static_cast<float>((c.cx + 0.5) * sx - 0.5);
                 view.camera.cy = static_cast<float>((c.cy + 0.5) * sy - 0.5);
-                view.camera.width = width;
-                view.camera.height = height;
+                view.camera.width = l.w;
+                view.camera.height = l.h;
 
                 bool test = config.testEvery > 0 && (k % config.testEvery) == 0;
                 if (test) {
@@ -1050,7 +1055,7 @@ namespace
                     testViews.push_back(std::move(view));
                 }
                 else {
-                    view.targetIndex = static_cast<uint32_t>(trainViews.size());
+                    view.targetOffset = static_cast<uint32_t>(packedTargets.size());
                     trainLoaded.push_back(k);
                     std::vector<uint32_t> packed = packRgba(l.rgb);
                     packedTargets.insert(packedTargets.end(), packed.begin(), packed.end());
@@ -1065,6 +1070,12 @@ namespace
                 std::cout << "ERROR: no training photos" << std::endl;
                 return false;
             }
+
+            std::cout << "Training resolution " << largest[0] << " x " << largest[1];
+            if (smallest[0] != largest[0] || smallest[1] != largest[1]) {
+                std::cout << " (smallest photo " << smallest[0] << " x " << smallest[1] << ")";
+            }
+            std::cout << std::endl;
 
             targets.ensure(packedTargets.size() * 4);
             uploadBuffer(targets.id, packedTargets.data(), packedTargets.size() * 4);
@@ -1105,8 +1116,8 @@ namespace
                     size_t v = std::min(trainViews.size() - 1, static_cast<size_t>(unit(rng) * trainViews.size()));
                     const GaussianCamera& cam = trainViews[v].camera;
                     const std::vector<float>& rgb = loaded[trainLoaded[v]].rgb;
-                    int px = std::min(width - 1, static_cast<int>(unit(rng) * width));
-                    int py = std::min(height - 1, static_cast<int>(unit(rng) * height));
+                    int px = std::min(cam.width - 1, static_cast<int>(unit(rng) * cam.width));
+                    int py = std::min(cam.height - 1, static_cast<int>(unit(rng) * cam.height));
                     double dc[3] = { (px - cam.cx) / cam.fx, (py - cam.cy) / cam.fy, 1.0 };
                     double d[3], C[3];
                     for (int k = 0; k < 3; ++k) {
@@ -1122,7 +1133,7 @@ namespace
                     double bq = o[0] * d[0] + o[1] * d[1] + o[2] * d[2];
                     double cq = o[0] * o[0] + o[1] * o[1] + o[2] * o[2] - r * r;
                     double s = -bq + std::sqrt(std::max(0.0, bq * bq - cq));
-                    const float* colour = &rgb[(static_cast<size_t>(py) * width + px) * 3];
+                    const float* colour = &rgb[(static_cast<size_t>(py) * cam.width + px) * 3];
                     backgroundSeeds.insert(backgroundSeeds.end(), {
                         static_cast<float>(C[0] + s * d[0]), static_cast<float>(C[1] + s * d[1]), static_cast<float>(C[2] + s * d[2]),
                         colour[0], colour[1], colour[2], static_cast<float>(s / cam.fx) });
@@ -1205,7 +1216,7 @@ namespace
 
         void adamStep(int iteration)
         {
-            static GLuint program = compileGaussianShader("GS_Adam.comp.txt");
+            const GLuint program = adamProgram;
             const float beta1 = 0.9f, beta2 = 0.999f;
             float lrs[6] = { positionLr(iteration), config.scaleLr, config.rotationLr, config.opacityLr,
                              config.featureLr, config.featureLr / 20.0f };
@@ -1228,8 +1239,7 @@ namespace
 
         void densify(int iteration)
         {
-            static GLuint countProgram = compileGaussianShader("GS_DensifyCount.comp.txt");
-            static GLuint scatterProgram = compileGaussianShader("GS_DensifyScatter.comp.txt");
+            const GLuint countProgram = densifyCountProgram, scatterProgram = densifyScatterProgram;
 
             densifyCounts.ensure((static_cast<size_t>(count) + 1) * 4);
             actions.ensure(static_cast<size_t>(count) * 4);
@@ -1280,7 +1290,7 @@ namespace
 
         void resetOpacity()
         {
-            static GLuint program = compileGaussianShader("GS_ResetOpacity.comp.txt");
+            const GLuint program = resetOpacityProgram;
             glUseProgram(program);
             setUint(program, "uCount", count);
             setFloat(program, "uMaxLogit", static_cast<float>(inverseSigmoid(0.01)));
@@ -1297,7 +1307,7 @@ namespace
             glfwGetFramebufferSize(window, &fw, &fh);
             glClearColor(0.06f, 0.06f, 0.07f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-            rasterizer.present(fw, fh, targets.id, view.targetIndex * static_cast<uint32_t>(width * height));
+            rasterizer.present(fw, fh, targets.id, view.targetOffset);
             glfwSwapBuffers(window);
 
             std::ostringstream title;
@@ -1320,7 +1330,6 @@ namespace
             double l1 = 0.0, ssim = 0.0;
             auto windowStart = std::chrono::steady_clock::now();
             auto trainStart = windowStart;
-            size_t pixels = static_cast<size_t>(width) * height;
 
             for (int iteration = 1; iteration <= config.iterations; ++iteration) {
                 glfwPollEvents();
@@ -1337,12 +1346,13 @@ namespace
                     cursor = 0;
                 }
                 const TrainingView& view = trainViews[order[cursor++]];
+                const size_t pixels = static_cast<size_t>(view.camera.width) * view.camera.height;
                 rasterizer.mark("other (events, preview, logging)");
                 int shDegree = std::min(config.maxShDegree, (iteration - 1) / config.shDegreeInterval);
 
                 rasterizer.forward(params.id, count, view.camera, shDegree, background);
-                loss.compute(rasterizer.imageBuffer(), targets.id, view.targetIndex * static_cast<uint32_t>(pixels),
-                    width, height, config.lambdaDssim);
+                loss.compute(rasterizer.imageBuffer(), targets.id, view.targetOffset,
+                    view.camera.width, view.camera.height, config.lambdaDssim);
                 rasterizer.mark("loss");
                 bool densifying = iteration < config.densifyUntil;
                 rasterizer.backward(params.id, count, view.camera, shDegree, background, loss.gradient(), grads.id,
@@ -1396,13 +1406,14 @@ namespace
         {
             if (testViews.empty() && trainViews.empty()) return;
             int shDegree = std::min(config.maxShDegree, std::max(0, iteration - 1) / config.shDegreeInterval);
-            size_t values = static_cast<size_t>(width) * height * 3;
             fs::path folder = outputFolder / ("test_" + std::to_string(iteration));
             fs::create_directories(folder);
 
             std::ofstream report(folder / "metrics.txt");
             double sumPsnr = 0.0, sumSsim = 0.0, sumL1 = 0.0;
             for (const TrainingView& view : testViews) {
+                const int width = view.camera.width, height = view.camera.height;
+                const size_t values = static_cast<size_t>(width) * height * 3;
                 rasterizer.forward(params.id, count, view.camera, shDegree, background);
                 std::vector<float> render = downloadBuffer<float>(rasterizer.imageBuffer(), values);
                 double l1 = 0.0, ssim = 0.0;
@@ -1664,11 +1675,6 @@ bool runGaussianGradientCheck()
     }
     std::cout << "[GS check] " << (pass ? "PASS" : "FAIL") << std::endl;
 
-    paramBuffer.release();
-    gradBuffer.release();
-    targetBuffer.release();
-    rasterizer.release();
-    loss.release();
     return pass;
 }
 

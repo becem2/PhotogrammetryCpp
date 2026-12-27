@@ -120,6 +120,13 @@ private:
 };
 
 
-// Pose mode entry point: reads all *_fundamental.bin files, obtains K from
-// JPEG EXIF and writes one *_pose.bin per pair into Resources/Pose.
-bool runPoseMode();
+// Pose mode entry point: reads all *_fundamental.bin files and writes one
+// *_pose.bin per pair into Resources/Pose. The focal length comes from
+// --focal35, else EXIF, else it is estimated from the matches (video frames,
+// screenshots, PNGs). estimatedRatio > 0 replaces that estimate (used by the
+// sparse reconstruction once it has refined it).
+bool runPoseMode(double estimatedRatio = 0.0);
+
+// The estimated focal length / photo diagonal, if the last pose run had to
+// estimate it for every photo.
+bool loadEstimatedFocal(double& focalRatio);

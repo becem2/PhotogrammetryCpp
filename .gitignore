@@ -41,6 +41,7 @@ imgui.ini
 
 # Pipeline data (generated or too large for git)
 # Every stage recreates its output folder, so the folders need not be kept.
+LearnOpenGL/Resources/VideoFrames/
 LearnOpenGL/Resources/Features/
 LearnOpenGL/Resources/Matches/
 LearnOpenGL/Resources/Visualizations/
@@ -58,11 +59,26 @@ LearnOpenGL/Resources/GaussianSplatting/
 *.ply
 *.splat
 
+# Input videos
+*.mp4
+*.mov
+*.m4v
+*.avi
+*.mkv
+*.webm
+*.wmv
+*.mts
+*.m2ts
+*.3gp
+*.mpg
+*.mpeg
+
 # Training checkpoints and logs
+LearnOpenGL/Resources/Weights/weights_trained.*
 *.ckpt
 training_log.csv
 
-# Note: Resources/Weights/*.bin (48 MB + 48 MB + 5 MB) stay tracked on purpose:
+# Note: the other Resources/Weights/*.bin (48 MB + 48 MB + 5 MB) stay tracked on purpose:
 # the program needs them, and each is under GitHub's 100 MB file limit.
 
 # Claude Code local settings

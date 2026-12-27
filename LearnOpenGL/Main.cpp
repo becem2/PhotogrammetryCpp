@@ -16,6 +16,7 @@
 #include "Viewer.h"
 #include "GaussianSplatting.h"
 #include "FullPipeline.h"
+#include "Video.h"
 
 int main(int argc, char** argv)
 {
@@ -37,6 +38,34 @@ int main(int argc, char** argv)
 	}
 
 	Function::checkGPUMemory();
+
+
+	// ---------Videos become folders of frames; photo folders stay as they are---------
+	bool inputReady = true;
+
+	switch (cli.mode) {
+		case ApplicationMode::FeatureDetection:
+		case ApplicationMode::Pose:
+		case ApplicationMode::Triangulation:
+		case ApplicationMode::Sparse:
+		case ApplicationMode::GaussianSplatting:
+		case ApplicationMode::FullPipeline:
+			inputReady = Video::prepareInput(Settings::imageFolder);
+			break;
+
+		case ApplicationMode::PseudoLabels:
+			if (!cli.options.inputFolder.empty()) inputReady = Video::prepareInput(cli.options.inputFolder);
+			break;
+
+		default:
+			break;
+	}
+
+	if (!inputReady) {
+		glfwDestroyWindow(window);
+		glfwTerminate();
+		return -1;
+	}
 
 
 	// ---------Route to appropriate mode---------
@@ -123,6 +152,8 @@ int main(int argc, char** argv)
 		case ApplicationMode::GaussianAnalyze:
 		{
 			success = runGaussianAnalysis();
+			glfwDestroyWindow(window);
+			glfwTerminate();
 			return success ? 0 : -1;
 		}
 

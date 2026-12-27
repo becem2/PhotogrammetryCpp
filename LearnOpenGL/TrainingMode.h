@@ -19,7 +19,7 @@ namespace TrainingMode
 		int networkWidth = 640;     // replaced by the size stored in the .sample files if they differ
 		int networkHeight = 480;
 
-		float learningRate = 1e-4f;
+		float learningRate = 1e-5f;    // 1e-4 overshoots and ruins the pretrained head
 		int epochCount = 10;
 		int batchSize = 4;
 

@@ -8,11 +8,9 @@
 // Everything the pipeline stages need to share
 struct ImageSet
 {
-	std::vector<std::string> paths;     // every image found, sorted
+	std::vector<std::string> paths;     // every readable image, sorted
 
-	ImageSize source;                   // full photo size (all photos must match the first one)
-	ImageSize network;                  // SuperPoint input size (downscaled, multiple of 8)
-	ImageSize preview;                  // match picture thumbnail size
+	std::vector<ImageSize> sources;     // size of each photo, same order as paths
 
 	// Filled by extractFeatures, same order in all three
 	std::vector<std::string> names;

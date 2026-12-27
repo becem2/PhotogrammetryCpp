@@ -36,6 +36,8 @@ The pipeline is built around four major components:
 - ImGui
 - GLM
 - stb_image
+- Windows Media Foundation (video decoding, part of Windows)
+- ffmpeg (optional, only for video formats Windows cannot decode)
 
 ## Development Environment
 
@@ -50,7 +52,6 @@ The pipeline is built around four major components:
 - [x] ~~**SuperPoint — C++ / GLSL implementation**~~
 - [x] ~~**SuperPoint — GPU optimization**~~
 - [x] ~~**SuperGlue — C++ / GLSL implementation**~~
-- [x] ~~**SuperGlue — C++ / GLSL implementation**~~
 - [x] ~~**SuperPoint + SuperGlue integration**~~
 - [x] ~~**Feature matching and geometric verification (RANSAC)**~~
 - [x] ~~**SfM — Camera pose estimation**~~
@@ -60,37 +61,58 @@ The pipeline is built around four major components:
 - [x] ~~**3D viewer (sparse model and Gaussian splats)**~~
 - [x] ~~**3D Gaussian Splatting implementation**~~
 - [x] ~~**Complete pipeline integration**~~
+- [x] ~~**Video input**~~
 
-## Usage: photos to Gaussian splats
+## Usage: photos or videos to Gaussian splats
 
 Run from the `LearnOpenGL/` folder. Mode 11 runs feature matching, geometric verification, camera poses, sparse reconstruction and Gaussian splatting in one go, then opens the 3D viewer on the result:
 
 ```powershell
-.\x64\Debug\CppSuperPoint.exe --mode full --images "C:\path\to\photos"
+.\x64\Release\CppSuperPoint.exe --mode full --images "C:\path\to\photos"
 ```
 
-Without arguments, choose 11 in the menu and type the photo folder. The photos need EXIF focal length and should all be the same size. Results from an earlier photo set in `Resources/` (Features, Matches, Geometry, Pose, Triangulation, BundleAdjustment, Sparse) are deleted first. The trained model is `Resources/GaussianSplatting/point_cloud.ply` (the whole scene, background included) and `point_cloud_object.ply` (the photographed object alone, cropped to where the cameras point). The viewer shows the object-only model by default. `--mode gs-analyze` reports where a model's Gaussians are and writes the object-only file for an existing model.
+Without arguments, choose 11 in the menu and type the folder (or the path of one video). Any set of overlapping JPG, PNG or BMP pictures works, and they may differ in size. EXIF is optional: without it the focal length is estimated from the pictures (add `--focal35 <mm>` if you know the 35 mm equivalent). Results from an earlier photo set in `Resources/` (Features, Matches, Geometry, Pose, Triangulation, BundleAdjustment, Sparse) are deleted first. The trained model is `Resources/GaussianSplatting/point_cloud.ply` (the whole scene, background included) and `point_cloud_object.ply` (the photographed object alone, cropped to where the cameras point). The viewer shows the object-only model by default. `--mode gs-analyze` reports where a model's Gaussians are and writes the object-only file for an existing model.
+
+### Videos
+
+```powershell
+.\x64\Release\CppSuperPoint.exe --mode full --video "C:\path\to\clip.mp4"
+```
+
+`--images` and `--video` take a video file, a photo folder, or a folder with both. The app reads and prints the resolution (4K, 1080p, ...), frame rate, length, codec, rotation and, when the camera stored them, its make, model and lens. It then divides the video into equal time slices, keeps the sharpest frame of each at full resolution in `Resources/VideoFrames`, and runs the same pipeline on them. An unchanged video is not extracted again.
+
+| Option | Effect |
+| --- | --- |
+| (none) | 2 frames per second, between 40 and 120 per video. Several videos share the 120, but each gets at least 40 |
+| `--frames 80` | 80 frames per video |
+| `--video-fps 3` | 3 frames per second of video |
+
+Matching time grows with the square of the number of frames. MP4 and MOV (H.264, HEVC) are decoded by Windows; formats it cannot open are converted with `ffmpeg` when that is installed. Film slowly around the object, keep it in view, and avoid zooming: all frames share one focal length. Aim for 60 to 120 frames: with too few, neighbouring frames overlap too little and some cameras cannot be placed. HDR video is accepted, but its colours may look pale.
 
 ## What's New
 
-Everything after SuperPoint and SuperGlue is new in this update: the full Structure-from-Motion back end, 3D Gaussian splatting, a 3D viewer and a one-command pipeline. On the 102-photo test set (a fossil ammonite on a stand), the pipeline places 101 of 102 cameras at 0.67 px mean reprojection error, and the trained splat scores 18.66 dB PSNR on held-out photos.
+Everything after SuperPoint and SuperGlue is new in this update: the full Structure-from-Motion back end, 3D Gaussian splatting, a 3D viewer, video input and a one-command pipeline. On the 102-photo test set (a fossil ammonite on a stand), the pipeline places 101 of 102 cameras at 0.67 px mean reprojection error, and the trained splat scores 18.66 dB PSNR on held-out photos.
+
+On 102 video frames of a car, with no EXIF and 26 slightly different sizes, it estimates a 37 mm lens (35 mm equivalent) and places 101 cameras at 1.1 px RMS; the splat scores 23.28 dB PSNR on held-out frames.
+
+On a 10-second 1080p test clip made from those car frames, the default 40 frames went from video to splat in 9 minutes (Release build, 7,000 iterations): 33 of 40 cameras placed, 18.46 dB PSNR. The clip jumps between viewpoints, so it needs more frames than the default.
 
 ### New modes
 
 | Mode | Command | What it does |
 |---|---|---|
 | 4 | `--mode geometry` | Geometric verification: 8-point fundamental matrix with GPU RANSAC, Sampson error |
-| 5 | `--mode pose` | Relative pose per pair from F and EXIF intrinsics, refined by robust least squares |
+| 5 | `--mode pose` | Relative pose per pair from F and the focal length (EXIF, `--focal35`, or estimated), refined by robust least squares |
 | 6 | `--mode triangulation` | Chains pairwise poses and triangulates multi-view tracks on the GPU |
 | 7 | `--mode ba` | Bundle adjustment of all cameras and points (Levenberg-Marquardt, Cauchy loss, outlier rounds) |
 | 8 | `--mode sparse` | Incremental reconstruction: best starting pair, then PnP registration, triangulation and bundle adjustment as the model grows |
 | 9 | `--mode viewer` | 3D viewer: points, camera frustums, look through any photo, colour by error, Gaussian splats |
 | 10 | `--mode gs` | 3D Gaussian splatting training in GLSL compute shaders (no CUDA) |
-| 11 | `--mode full` | Runs modes 1, 4, 5, 8 and 10 on a photo folder, then opens the viewer |
+| 11 | `--mode full` | Runs modes 1, 4, 5, 8 and 10 on photos or videos, then opens the viewer |
 | — | `--mode gs-analyze` | Reports where a model's Gaussians are and writes the object-only model |
 | — | `--mode gs-check` | Checks the training gradients against numerical derivatives |
 
-`--images <folder>` sets the photo folder for any mode.
+`--images <path>` (or `--video <path>`) sets the photo folder or video for any mode that reads photos. `--focal35 <mm>` sets the focal length instead of reading or estimating it.
 
 ### Gaussian splatting
 
@@ -102,7 +124,9 @@ Everything after SuperPoint and SuperGlue is new in this update: the full Struct
 
 ### Other changes
 
-- **EXIF reader:** camera intrinsics come from the photos' focal length, scaled separately per axis to the network resolution.
+- **Video input:** videos, or folders mixing videos and photos, work in every mode that reads photos. The sharpest frame of each time slice is used; see [Videos](#videos).
+- **Focal length:** read from EXIF when present. Otherwise it is estimated: candidate focal lengths are tested on the verified pairs, the best one starts the reconstruction, and bundle adjustment refines it with the cameras. The poses are rebuilt if it moves by more than 2%.
+- **Mixed photo sizes:** every stage handles photos of different sizes and orientations in one set.
 - **Matching:** every pair of photos is matched by default (`matchAllPairs`), so photos from different camera orbits are linked; saved features are reused instead of re-running SuperPoint (`reuseFeatures`). The window keeps responding during long runs.
 - **Pose:** each pair's pose is refined after the initial estimate, which cut two-view reprojection error from 6–270 px to 0.3 px.
 
@@ -112,6 +136,12 @@ Everything after SuperPoint and SuperGlue is new in this update: the full Struct
 - Geometry summary that always reported every pair as accepted.
 - Triangulated two-view points placed on the first camera's ray instead of between both rays.
 - Stale pose files from earlier runs read by later stages.
+- Photos whose size differed from the first one were skipped.
+- One wrong match between two feature tracks discarded both tracks, which could stall the reconstruction on densely matched photos.
+- A photo that failed to register early was never tried again.
+- GPU shader programs leaked by Gaussian splatting when training stopped early.
+- Pseudo-label mode (2) aborted in Debug builds.
+- Detector training (mode 3) could not start: its 7 `SPT_*` shaders were missing. Its default learning rate is now 1e-5, because 1e-4 made the pretrained detector worse.
 - Crash (`GImGui was nullptr`) when clicking the window during training or matching.
 
 ### Timing (102 photos, Debug build)
@@ -120,12 +150,13 @@ About 80 minutes from photos to splats: feature detection ~26 min, matching all 
 
 ## Reference Images
 
-Refer to the [`ReferenceImages`](./ReferenceImages/) folder for explanatory diagrams and visual representations of the pipeline architecture and its individual components.
+Refer to the [`ReferenceImages`](./ReferenceImages/) folder for a diagram of the SuperPoint architecture.
 
 ## References
 
 - [SuperPoint — DeTone et al. (2018)](https://arxiv.org/abs/1712.07629)
 - [SuperGlue — Sarlin et al. (2020)](https://arxiv.org/abs/1911.11763)
+- [3D Gaussian Splatting — Kerbl et al. (2023)](https://arxiv.org/abs/2308.04079)
 
 ## Author
 
@@ -136,5 +167,5 @@ Refer to the [`ReferenceImages`](./ReferenceImages/) folder for explanatory diag
 ---
 
 <p align="center">
-  <i>He who spares the wicked, harms the good .</i>
+  <i>He who spares the wicked, harms the good.</i>
 </p>

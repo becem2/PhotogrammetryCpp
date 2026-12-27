@@ -5,8 +5,20 @@
 namespace Settings
 {
 	// Input/Output Folders
-	// Photos to reconstruct. Set with --images <folder> (or at the mode-11 prompt).
+	// Photos and videos to reconstruct: a folder or one video file.
+	// Set with --images <path> or --video <path> (or at the mode-11 prompt).
 	inline std::string imageFolder = "Resources/Images";
+
+	// 35 mm equivalent focal length of every photo, set with --focal35 <mm>.
+	// 0 = read it from EXIF, or estimate it from the photos when there is none.
+	inline double focal35 = 0.0;
+
+	// Frames taken from each video: --frames <n> in total, or --video-fps <n> per second.
+	// Both 0 = 2 per second, but 40 to 120 frames.
+	inline int videoFrames = 0;
+	inline double videoFps = 0.0;
+	constexpr const char* videoFrameFolder = "Resources/VideoFrames";
+
 	constexpr const char* featureFolder = "Resources/Features";
 	constexpr const char* matchFolder = "Resources/Matches";
 	constexpr const char* visualizationFolder = "Resources/Visualizations";

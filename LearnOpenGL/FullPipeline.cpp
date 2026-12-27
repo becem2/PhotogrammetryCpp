@@ -93,7 +93,7 @@ bool runFullPipelineMode(GLFWwindow* window)
         { "Geometric verification", [] { return runGeometryMode(); },
           "No photo pair passed RANSAC: the photos may not overlap enough." },
         { "Camera poses", [] { return runPoseMode(); },
-          "No pair gave a camera pose: check that the photos have EXIF focal length." },
+          "No pair gave a camera pose: the matches do not fit any camera motion." },
         { "Sparse reconstruction", [] { return runSparseReconstructionMode(); },
           "No reconstruction could be started: no pair with enough points and baseline." },
         { "3D Gaussian splatting", [window] { return runGaussianSplattingMode(window); },

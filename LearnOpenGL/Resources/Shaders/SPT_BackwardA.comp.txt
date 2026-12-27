@@ -1,0 +1,70 @@
+#version 430
+
+// Detector head training, backward pass 3: gradients of the convPa weights and bias.
+// One work item per weight, over the cell rows [uRowBegin, uRowEnd): the trainer
+// splits large crops in several dispatches. Adds to the gradients.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(r32f, binding = 0) readonly uniform image2DArray uFeatures;
+
+layout(std430, binding = 0) readonly buffer DHiddenBuffer { float DHidden[]; };
+layout(std430, binding = 1) buffer WeightGradBuffer { float WeightGrad[]; };
+layout(std430, binding = 2) buffer BiasGradBuffer { float BiasGrad[]; };
+
+layout(location = 0) uniform int uRowBegin;
+layout(location = 1) uniform int uRowEnd;
+
+const int kInput = 128;
+const int kOutput = 256;
+
+
+void main()
+{
+    int index = int(gl_GlobalInvocationID.x);
+
+    if (index >= kOutput * kInput * 9)
+        return;
+
+    int kx = index % 3;
+    int ky = (index / 3) % 3;
+    int i = (index / 9) % kInput;
+    int o = index / (9 * kInput);
+
+    ivec2 size = imageSize(uFeatures).xy;
+    int base = o * size.x * size.y;
+
+    // Cells whose input position (cell + kernel offset) lies inside the feature map
+    int dx = kx - 1;
+    int dy = ky - 1;
+    int xBegin = max(0, -dx);
+    int xEnd = min(size.x, size.x - dx);
+    int yBegin = max(uRowBegin, -dy);
+    int yEnd = min(uRowEnd, size.y - dy);
+
+    float sum = 0.0;
+
+    for (int y = yBegin; y < yEnd; y++)
+    {
+        for (int x = xBegin; x < xEnd; x++)
+        {
+            float d = DHidden[base + y * size.x + x];
+
+            if (d != 0.0)
+                sum += d * imageLoad(uFeatures, ivec3(x + dx, y + dy, i)).r;
+        }
+    }
+
+    WeightGrad[index] += sum;
+
+    // The first weight of every output channel also handles its bias
+    if (index % (9 * kInput) == 0)
+    {
+        float biasSum = 0.0;
+
+        for (int cell = uRowBegin * size.x; cell < uRowEnd * size.x; cell++)
+            biasSum += DHidden[base + cell];
+
+        BiasGrad[o] += biasSum;
+    }
+}

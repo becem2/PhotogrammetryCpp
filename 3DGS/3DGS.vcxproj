@@ -22,9 +22,9 @@
     <VCProjectVersion>18.0</VCProjectVersion>
     <Keyword>Win32Proj</Keyword>
     <ProjectGuid>{661796de-c674-4094-a7c3-3ef2da49425e}</ProjectGuid>
-    <RootNamespace>LearnOpenGL</RootNamespace>
+    <RootNamespace>3DGS</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
-    <ProjectName>CppSuperPoint</ProjectName>
+    <ProjectName>3DGS</ProjectName>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'" Label="Configuration">
@@ -187,8 +187,6 @@
   <ItemGroup>
     <None Include="Basic.fs" />
     <None Include="Basic.vs" />
-    <None Include="LearnOpenGL.vcxproj.fixed" />
-    <None Include="LearnOpenGL.vcxproj.fixed2" />
     <None Include="MODE_SELECTION_GUIDE.md" />
     <None Include="QUICK_START_TRAINING.md" />
     <None Include="TRAINING_SETUP_SUMMARY.md" />

@@ -16,7 +16,7 @@ x64/
 x86/
 Debug/
 Release/
-LearnOpenGL/x64/
+3DGS/x64/
 *.obj
 *.exe
 *.pdb
@@ -41,21 +41,21 @@ imgui.ini
 
 # Pipeline data (generated or too large for git)
 # Every stage recreates its output folder, so the folders need not be kept.
-LearnOpenGL/Resources/VideoFrames/
-LearnOpenGL/Resources/Features/
-LearnOpenGL/Resources/Matches/
-LearnOpenGL/Resources/Visualizations/
-LearnOpenGL/Resources/TrainingImages/
-LearnOpenGL/Resources/PseudoLabels/
-LearnOpenGL/Resources/Geometry/
-LearnOpenGL/Resources/Pose/
-LearnOpenGL/Resources/Triangulation/
-LearnOpenGL/Resources/BundleAdjustment/
-LearnOpenGL/Resources/Sparse/
-LearnOpenGL/Resources/Sparse_*/
+3DGS/Resources/VideoFrames/
+3DGS/Resources/Features/
+3DGS/Resources/Matches/
+3DGS/Resources/Visualizations/
+3DGS/Resources/TrainingImages/
+3DGS/Resources/PseudoLabels/
+3DGS/Resources/Geometry/
+3DGS/Resources/Pose/
+3DGS/Resources/Triangulation/
+3DGS/Resources/BundleAdjustment/
+3DGS/Resources/Sparse/
+3DGS/Resources/Sparse_*/
 
 # Gaussian splatting output: models of up to ~400 MB each, test renders, logs
-LearnOpenGL/Resources/GaussianSplatting/
+3DGS/Resources/GaussianSplatting/
 *.ply
 *.splat
 
@@ -74,7 +74,7 @@ LearnOpenGL/Resources/GaussianSplatting/
 *.mpeg
 
 # Training checkpoints and logs
-LearnOpenGL/Resources/Weights/weights_trained.*
+3DGS/Resources/Weights/weights_trained.*
 *.ckpt
 training_log.csv
 
@@ -85,8 +85,8 @@ training_log.csv
 .claude/settings.local.json
 
 # Images: ignore everything inside, but keep the folder itself
-LearnOpenGL/Resources/Images/*
-!LearnOpenGL/Resources/Images/.gitkeep
+3DGS/Resources/Images/*
+!3DGS/Resources/Images/.gitkeep
 
 # CLion
 #  JetBrains specific template is maintained in a separate JetBrains.gitignore that can

@@ -1,6 +1,6 @@
 //{{NO_DEPENDENCIES}}
 // Microsoft Visual C++ generated include file.
-// Used by LearnOpenGL.rc
+// Used by 3DGS.rc
 
 // Next default values for new objects
 // 

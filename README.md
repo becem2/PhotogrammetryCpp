@@ -1,4 +1,4 @@
-# Photogrammetry Pipeline
+# 3DGS: Photogrammetry Pipeline
 
 <p align="center">
   <strong>A from-scratch photogrammetry pipeline implemented in C++, OpenGL and GLSL.</strong>
@@ -65,10 +65,10 @@ The pipeline is built around four major components:
 
 ## Usage: photos or videos to Gaussian splats
 
-Run from the `LearnOpenGL/` folder. Mode 11 runs feature matching, geometric verification, camera poses, sparse reconstruction and Gaussian splatting in one go, then opens the 3D viewer on the result:
+Run from the `3DGS/` folder. Mode 11 runs feature matching, geometric verification, camera poses, sparse reconstruction and Gaussian splatting in one go, then opens the 3D viewer on the result:
 
 ```powershell
-.\x64\Release\CppSuperPoint.exe --mode full --images "C:\path\to\photos"
+..\x64\Release\3DGS.exe --mode full --images "C:\path\to\photos"
 ```
 
 Without arguments, choose 11 in the menu and type the folder (or the path of one video). Any set of overlapping JPG, PNG or BMP pictures works, and they may differ in size. EXIF is optional: without it the focal length is estimated from the pictures (add `--focal35 <mm>` if you know the 35 mm equivalent). Results from an earlier photo set in `Resources/` (Features, Matches, Geometry, Pose, Triangulation, BundleAdjustment, Sparse) are deleted first. The trained model is `Resources/GaussianSplatting/point_cloud.ply` (the whole scene, background included) and `point_cloud_object.ply` (the photographed object alone, cropped to where the cameras point). The viewer shows the object-only model by default. `--mode gs-analyze` reports where a model's Gaussians are and writes the object-only file for an existing model.
@@ -76,7 +76,7 @@ Without arguments, choose 11 in the menu and type the folder (or the path of one
 ### Videos
 
 ```powershell
-.\x64\Release\CppSuperPoint.exe --mode full --video "C:\path\to\clip.mp4"
+..\x64\Release\3DGS.exe --mode full --video "C:\path\to\clip.mp4"
 ```
 
 `--images` and `--video` take a video file, a photo folder, or a folder with both. The app reads and prints the resolution (4K, 1080p, ...), frame rate, length, codec, rotation and, when the camera stored them, its make, model and lens. It then divides the video into equal time slices, keeps the sharpest frame of each at full resolution in `Resources/VideoFrames`, and runs the same pipeline on them. An unchanged video is not extracted again.

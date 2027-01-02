@@ -129,7 +129,7 @@ namespace Window
 		screenWidth = 800;
 		screenHeight = 600;
 
-		GLFWwindow* window = glfwCreateWindow(screenWidth, screenHeight, "LearnOpenGL", NULL, NULL);
+		GLFWwindow* window = glfwCreateWindow(screenWidth, screenHeight, "3DGS", NULL, NULL);
 
 		if (window == NULL) {
 			std::cout << "Failed to create GLFW window" << std::endl;

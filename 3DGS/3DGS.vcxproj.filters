@@ -95,8 +95,6 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <None Include="LearnOpenGL.vcxproj.fixed" />
-    <None Include="LearnOpenGL.vcxproj.fixed2" />
     <None Include="Basic.fs" />
     <None Include="Basic.vs" />
   </ItemGroup>

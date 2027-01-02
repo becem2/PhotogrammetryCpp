@@ -159,6 +159,7 @@
     <ClCompile Include="CommandLine.cpp" />
     <ClCompile Include="ComputeShader.cpp" />
     <ClCompile Include="Function.cpp" />
+    <ClCompile Include="Gpu.cpp" />
     <ClCompile Include="Geometry.cpp" />
     <ClCompile Include="Exif.cpp" />
     <ClCompile Include="PoseEstimation.cpp" />
@@ -196,6 +197,7 @@
     <ClInclude Include="CommandLine.h" />
     <ClInclude Include="ComputeShader.h" />
     <ClInclude Include="Function.h" />
+    <ClInclude Include="Gpu.h" />
     <ClInclude Include="Geometry.h" />
     <ClInclude Include="Exif.h" />
     <ClInclude Include="PoseEstimation.h" />

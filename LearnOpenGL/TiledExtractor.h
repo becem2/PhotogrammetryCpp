@@ -12,7 +12,7 @@
 struct TiledConfig
 {
     // Size of one tile (and therefore of the SuperPoint object). Multiples of 8.
-    // 1600 x 1200 is a size the network already handles comfortably (< 1 GB of VRAM).
+    // 1600 x 1200 is a size the network already handles comfortably (about 1 GB of VRAM).
     int tileWidth = 1600;
     int tileHeight = 1200;
 

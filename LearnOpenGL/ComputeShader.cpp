@@ -1,5 +1,6 @@
 
 #include "ComputeShader.h"
+#include "Gpu.h"
 
 #include <iostream>
 #include <fstream>
@@ -30,6 +31,8 @@ ComputeShader::ComputeShader(const std::string& path)
         std::cerr << "Shader file is empty: " << shaderPath << std::endl;
         return;
     }
+
+    shaderSource = Gpu::makeSliceable(shaderSource);
 
     const char* shaderCode = shaderSource.c_str();
 
@@ -88,6 +91,7 @@ ComputeShader::ComputeShader(const std::string& path)
     glDetachShader(program, shader);
     glDeleteShader(shader);
 
+    Gpu::forgetProgram(program);
 }
 
 

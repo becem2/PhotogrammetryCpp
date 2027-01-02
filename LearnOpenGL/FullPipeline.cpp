@@ -2,6 +2,7 @@
 
 #include "Settings.h"
 #include "Function.h"
+#include "Gpu.h"
 #include "Pipeline.h"
 #include "Geometry.h"
 #include "PoseEstimation.h"
@@ -66,6 +67,17 @@ bool runFullPipelineMode(GLFWwindow* window)
         << (Settings::matchAllPairs ? " (every pair)" : "") << std::endl;
 
 
+    // ---------Can this graphics card train splats?---------
+    // Said now, not after the hours the earlier stages can take.
+    std::string noSplatting;
+    const bool splatting = Gpu::supportsSplatting(noSplatting);
+    if (!splatting) {
+        std::cout << "\nNOTE: " << noSplatting
+            << "\nThe pipeline will stop after the sparse reconstruction: you get the 3D points and cameras, not the splats."
+            << std::endl;
+    }
+
+
     // ---------Clear results from an earlier photo set---------
     const char* stageFolders[] = {
         Settings::featureFolder, Settings::matchFolder, Settings::geometryFolder, Settings::poseFolder,
@@ -87,7 +99,7 @@ bool runFullPipelineMode(GLFWwindow* window)
         const char* failure;
     };
 
-    const Stage stages[] = {
+    std::vector<Stage> stages = {
         { "Feature detection and matching", [] { return Pipeline::runFeatureDetectionMode(); },
           "SuperPoint or SuperGlue could not run on these photos." },
         { "Geometric verification", [] { return runGeometryMode(); },
@@ -99,6 +111,7 @@ bool runFullPipelineMode(GLFWwindow* window)
         { "3D Gaussian splatting", [window] { return runGaussianSplattingMode(window); },
           "Training stopped (window closed) or the photos could not be loaded." },
     };
+    if (!splatting) stages.pop_back();
 
     std::vector<StageTiming> timings;
     const auto pipelineStart = Clock::now();
@@ -133,8 +146,13 @@ bool runFullPipelineMode(GLFWwindow* window)
         std::chrono::duration<double>(Clock::now() - pipelineStart).count()) << std::endl;
 
     if (ok) {
-        std::cout << "Result: " << Settings::gaussianFolder << "/point_cloud.ply"
-            << " (sparse model in " << Settings::sparseFolder << ")" << std::endl;
+        if (splatting) {
+            std::cout << "Result: " << Settings::gaussianFolder << "/point_cloud.ply"
+                << " (sparse model in " << Settings::sparseFolder << ")" << std::endl;
+        }
+        else {
+            std::cout << "Result: sparse model in " << Settings::sparseFolder << " (no splats: " << noSplatting << ")" << std::endl;
+        }
     }
     std::cout << "=====================================================" << std::endl;
 

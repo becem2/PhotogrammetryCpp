@@ -3,6 +3,7 @@
 #endif
 
 #include "SuperPointTrainer.h"
+#include "Gpu.h"
 
 #include <algorithm>
 #include <cmath>
@@ -316,7 +317,7 @@ void SuperPointTrainer::runForward(GLuint features)
     bindStorage(1, net.biasBuffer(SuperPoint::ConvPaLayer));
     bindStorage(2, hiddenBuffer);
 
-    glDispatchCompute(groups(width3, kLocal2D), groups(height3, kLocal2D), kHiddenChannels);
+    Gpu::dispatch(groups(width3, kLocal2D), groups(height3, kLocal2D), kHiddenChannels);
     storageBarrier();
 
     // convPb : 1x1, 256 -> 65
@@ -329,7 +330,7 @@ void SuperPointTrainer::runForward(GLuint features)
     bindStorage(2, hiddenBuffer);
     bindStorage(3, logitsBuffer);
 
-    glDispatchCompute(groups(cells, kLocal1D), kClasses, 1);
+    Gpu::dispatch(groups(cells, kLocal1D), kClasses, 1);
     storageBarrier();
 }
 
@@ -347,7 +348,7 @@ void SuperPointTrainer::runLoss(float invScale)
     bindStorage(3, lossBuffer);
     bindStorage(4, statsBuffer);
 
-    glDispatchCompute(groups(cells, kLocal1D), 1, 1);
+    Gpu::dispatch(groups(cells, kLocal1D), 1, 1);
     storageBarrier();
 }
 
@@ -364,7 +365,7 @@ void SuperPointTrainer::runBackward(GLuint features)
     bindStorage(2, parameters[2].grad);
     bindStorage(3, parameters[3].grad);
 
-    glDispatchCompute(groups(kClasses * kHiddenChannels, kLocal1D), 1, 1);
+    Gpu::dispatch(groups(kClasses * kHiddenChannels, kLocal1D), 1, 1);
     storageBarrier();
 
     // Back through convPb and the ReLU
@@ -377,7 +378,7 @@ void SuperPointTrainer::runBackward(GLuint features)
     bindStorage(2, hiddenBuffer);
     bindStorage(3, dHiddenBuffer);
 
-    glDispatchCompute(groups(cells, kLocal1D), kHiddenChannels, 1);
+    Gpu::dispatch(groups(cells, kLocal1D), kHiddenChannels, 1);
     storageBarrier();
 
     // convPa weights + bias
@@ -397,7 +398,7 @@ void SuperPointTrainer::runBackward(GLuint features)
         glUniform1i(0, row);
         glUniform1i(1, std::min(row + rowsPerChunk, height3));
 
-        glDispatchCompute(groups(kHiddenChannels * kEncoderChannels * 9, kLocal1D), 1, 1);
+        Gpu::dispatch(groups(kHiddenChannels * kEncoderChannels * 9, kLocal1D), 1, 1);
         storageBarrier();
 
         if (rowsPerChunk < height3) {
@@ -432,7 +433,7 @@ void SuperPointTrainer::runAdam()
         bindStorage(2, p.m);
         bindStorage(3, p.v);
 
-        glDispatchCompute(groups(static_cast<int>(p.count), kAdamLocal), 1, 1);
+        Gpu::dispatch(groups(static_cast<int>(p.count), kAdamLocal), 1, 1);
         storageBarrier();
     }
 }

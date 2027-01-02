@@ -1,4 +1,5 @@
 #include "SuperGlue.h"
+#include "Gpu.h"
 
 #include <algorithm>
 #include <chrono>
@@ -458,7 +459,7 @@ void SuperGlue::runConv(int layer, GLuint inputA, GLuint output, int n,
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, output);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 5, residual != 0 ? residual : inputA);
 
-    glDispatchCompute(groups(n, kConvTile), groups(shape.cout, kConvTile), 1);
+    Gpu::dispatch(groups(n, kConvTile), groups(shape.cout, kConvTile), 1);
 
     storageBarrier();
 }
@@ -476,7 +477,7 @@ void SuperGlue::runAttention(GLuint query, GLuint key, GLuint value, GLuint outp
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, value);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, output);
 
-    glDispatchCompute(groups(nq, kAttentionLocalSize), kAttentionHeads, 1);
+    Gpu::dispatch(groups(nq, kAttentionLocalSize), kAttentionHeads, 1);
 
     storageBarrier();
 }
@@ -692,7 +693,7 @@ bool SuperGlue::match(const SuperPointFeatures& features0,
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, matchingDescriptors1);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, couplingBuffer);
 
-    glDispatchCompute(groups(n + 1, 16), groups(m + 1, 16), 1);
+    Gpu::dispatch(groups(n + 1, 16), groups(m + 1, 16), 1);
 
     storageBarrier();
 
@@ -732,11 +733,11 @@ bool SuperGlue::match(const SuperPointFeatures& features0,
     for (int it = 0; it < config.sinkhornIterations; it++) {
 
         sinkhornRowsShader->use();
-        glDispatchCompute(static_cast<GLuint>(m + 1), 1, 1);
+        Gpu::dispatch(static_cast<GLuint>(m + 1), 1, 1);
         storageBarrier();
 
         sinkhornColsShader->use();
-        glDispatchCompute(groups(n + 1, kColumnLocalSize), 1, 1);
+        Gpu::dispatch(groups(n + 1, kColumnLocalSize), 1, 1);
         storageBarrier();
     }
 
@@ -753,7 +754,7 @@ bool SuperGlue::match(const SuperPointFeatures& features0,
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, indices0Buffer);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, maxScores0Buffer);
 
-    glDispatchCompute(static_cast<GLuint>(m), 1, 1);
+    Gpu::dispatch(static_cast<GLuint>(m), 1, 1);
 
     matchColsShader->use();
 
@@ -763,7 +764,7 @@ bool SuperGlue::match(const SuperPointFeatures& features0,
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, indices1Buffer);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 4, maxScores1Buffer);
 
-    glDispatchCompute(groups(n, kColumnLocalSize), 1, 1);
+    Gpu::dispatch(groups(n, kColumnLocalSize), 1, 1);
 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
 

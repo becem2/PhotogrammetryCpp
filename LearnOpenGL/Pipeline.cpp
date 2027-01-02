@@ -1,4 +1,5 @@
 #include "Pipeline.h"
+#include "Gpu.h"
 #include "Settings.h"
 #include "Function.h"
 #include "SuperGlue.h"
@@ -118,6 +119,20 @@ namespace Pipeline
 
 		tiling.tileWidth = Settings::tileWidth;
 		tiling.tileHeight = Settings::tileHeight;
+
+		// The network needs about 570 bytes per tile pixel (1 GB for a full tile):
+		// smaller tiles when the graphics card does not have that to spare.
+		const size_t freeMemory = Gpu::freeMemory();      // 0 = unknown
+		while (freeMemory > 0 && tiling.tileWidth > 400
+			&& static_cast<size_t>(tiling.tileWidth) * tiling.tileHeight * 570 > freeMemory / 10 * 7) {
+			tiling.tileWidth = tiling.tileWidth * 3 / 4 / 8 * 8;
+			tiling.tileHeight = tiling.tileHeight * 3 / 4 / 8 * 8;
+		}
+		if (tiling.tileWidth != Settings::tileWidth) {
+			std::cout << "Little free video memory: SuperPoint uses tiles of " << tiling.tileWidth << " x "
+				<< tiling.tileHeight << std::endl;
+		}
+
 		tiling.margin = Settings::tileMargin;
 		tiling.maxKeypoints = static_cast<size_t>(Settings::maxMergedKeypoints);
 		tiling.nmsRadius = config.nmsRadius;
@@ -454,7 +469,7 @@ namespace Pipeline
 		const double superPointSeconds = std::chrono::duration<double>(superPointEnd - superPointStart).count();
 		const double superGlueSeconds = std::chrono::duration<double>(superGlueEnd - superPointEnd).count();
 
-		Function::checkGPUMemory();
+		Gpu::printReport();
 
 		// Print summary
 		printTimingSummary(superPointSeconds, superGlueSeconds);

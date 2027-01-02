@@ -51,6 +51,12 @@ namespace CommandLineParser
 					Settings::videoFps = std::stod(next());
 					if (!(Settings::videoFps > 0.0)) throw std::runtime_error("--video-fps must be positive");
 				}
+				else if (arg == "--workload") {
+					const std::string workload = next();
+					if (workload == "smooth") Settings::workload = Workload::Smooth;
+					else if (workload == "hard") Settings::workload = Workload::Hard;
+					else throw std::runtime_error("--workload must be smooth or hard");
+				}
 				else if (arg == "--focal35")         { Settings::focal35 = std::stod(next()); }
 				else if (arg == "--weights")         { cli.weights = next(); }
 				else if (arg == "--crop-w")          { cli.cropWidth = std::stoi(next()); }

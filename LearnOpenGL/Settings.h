@@ -2,8 +2,18 @@
 
 #include <string>
 
+// How much of the PC the processing may take. See Gpu.h.
+enum class Workload
+{
+	Smooth,    // the PC stays usable: short GPU commands, pauses while somebody uses it
+	Hard       // everything for the pipeline: fastest, other programs may stutter
+};
+
 namespace Settings
 {
+	// Set with --workload smooth|hard. Can also be changed while a stage is running.
+	inline Workload workload = Workload::Smooth;
+
 	// Input/Output Folders
 	// Photos and videos to reconstruct: a folder or one video file.
 	// Set with --images <path> or --video <path> (or at the mode-11 prompt).
@@ -39,7 +49,7 @@ namespace Settings
 	constexpr int maxLongSide = 4096;
 
 	// Tiled SuperPoint: the network is created for ONE tile and slid over the photo.
-	// 1600 x 1200 is a size that needs well under 1 GB of VRAM. Multiples of 8.
+	// 1600 x 1200 is a size that needs about 1 GB of VRAM; smaller tiles are used when less is free. Multiples of 8.
 	constexpr int tileWidth = 1600;
 	constexpr int tileHeight = 1200;
 

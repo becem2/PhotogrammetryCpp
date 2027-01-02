@@ -7,7 +7,7 @@
 #include "Window.h"
 #include "Pipeline.h"
 #include "CommandLine.h"
-#include "Function.h"
+#include "Gpu.h"
 #include "Geometry.h"
 #include "PoseEstimation.h"
 #include "Triangulation.h"
@@ -37,7 +37,9 @@ int main(int argc, char** argv)
 		return -1;
 	}
 
-	Function::checkGPUMemory();
+	Gpu::initialize();
+	Gpu::printReport();
+	Gpu::setPacing(true);
 
 
 	// ---------Videos become folders of frames; photo folders stay as they are---------
@@ -174,11 +176,9 @@ int main(int argc, char** argv)
 
 
 	// ---------Window---------
+	Gpu::setPacing(false);
 	Window::runRenderLoop(window);
 
-
-	// ---------Cleanup---------
-	Function::checkGPUMemory();
 
 	return success ? 0 : -1;
 }

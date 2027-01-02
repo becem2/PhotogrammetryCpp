@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "Viewer.h"
+#include "Gpu.h"
 
 #include "Settings.h"
 #include "Triangulation.h"
@@ -739,6 +740,9 @@ namespace
 
 bool runViewerMode(GLFWwindow* window)
 {
+    Gpu::setPacing(false);      // the viewer draws every frame at full speed...
+    glfwSwapInterval(1);        // ...but never faster than the screen
+
     glfwSetWindowTitle(window, "Sparse model viewer");
     glfwSetWindowSize(window, 1280, 800);
 

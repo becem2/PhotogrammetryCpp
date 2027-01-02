@@ -1,11 +1,10 @@
-// Windows / DXGI (must come before glad.h, which Function.h pulls in)
+// Windows (must come before glad.h, which Function.h pulls in)
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 
 #ifdef _WIN32
 #include <Windows.h>
-#include <dxgi1_4.h>
 #endif
 
 #include "Function.h"
@@ -25,9 +24,6 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 
-#if defined(_MSC_VER)
-#pragma comment(lib, "dxgi.lib")
-#endif
 
 
 namespace
@@ -95,73 +91,6 @@ namespace
 
 
 //-----------System---------//
-
-void Function::checkGPUMemory()
-{
-#ifdef _WIN32
-
-    IDXGIFactory1* factory = nullptr;
-
-    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void**>(&factory)))) {
-        return;
-    }
-
-    for (UINT i = 0; ; i++) {
-        IDXGIAdapter1* adapter = nullptr;
-
-        if (factory->EnumAdapters1(i, &adapter) == DXGI_ERROR_NOT_FOUND) {
-            break;
-        }
-
-        DXGI_ADAPTER_DESC1 desc{};
-        adapter->GetDesc1(&desc);
-
-        if (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) {
-            adapter->Release();
-            continue;
-        }
-
-        IDXGIAdapter3* adapter3 = nullptr;
-
-        if (FAILED(adapter->QueryInterface(__uuidof(IDXGIAdapter3), reinterpret_cast<void**>(&adapter3)))) {
-            adapter->Release();
-            continue;
-        }
-
-        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
-
-        if (SUCCEEDED(adapter3->QueryVideoMemoryInfo(0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
-
-            const double GB = 1024.0 * 1024.0 * 1024.0;
-
-            double totalVRAM = desc.DedicatedVideoMemory / GB;
-            double budget = info.Budget / GB;
-            double usage = info.CurrentUsage / GB;
-
-            double available = (info.Budget > info.CurrentUsage)
-                ? (info.Budget - info.CurrentUsage) / GB
-                : 0.0;
-
-            std::wcout << L"\nGPU: " << desc.Description << L"\n";
-            std::wcout << L"Total Dedicated VRAM: " << totalVRAM << L" GB\n";
-            std::wcout << L"Application Memory Budget: " << budget << L" GB\n";
-            std::wcout << L"Application Memory Usage: " << usage << L" GB\n";
-            std::wcout << L"Remaining Budget: " << available << L" GB\n";
-        }
-
-        adapter3->Release();
-        adapter->Release();
-    }
-
-    factory->Release();
-
-#else
-
-    std::cout << "\nGPU memory report is only available on Windows (DXGI)." << std::endl;
-
-#endif
-}
-
 
 std::string Function::formatDuration(double seconds)
 {

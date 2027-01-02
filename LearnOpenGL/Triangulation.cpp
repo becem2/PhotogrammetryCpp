@@ -3,6 +3,7 @@
 #endif
 
 #include "Triangulation.h"
+#include "Gpu.h"
 
 #include "Function.h"
 #include "Geometry.h"
@@ -284,7 +285,7 @@ bool Triangulator::triangulate(const std::vector<SparseCamera>& cameras,
     glUniform1i(trackCountLocation, static_cast<GLint>(trackCount));
     glUniform1f(maxErrorLocation, config.maxReprojectionError);
     glUniform1f(minAngleLocation, config.minTriangulationAngle);
-    glDispatchCompute(static_cast<GLuint>((trackCount + 63) / 64), 1, 1);
+    Gpu::dispatch(static_cast<GLuint>((trackCount + 63) / 64), 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     // ---- read back ----

@@ -3,6 +3,7 @@
 #endif
 
 #include "Geometry.h"
+#include "Gpu.h"
 
 #include "Function.h"
 #include "Settings.h"
@@ -250,7 +251,7 @@ bool Geometry::estimateFundamental(const SuperPointFeatures& features0,
     // ---- 1. Hartley normalization ----
     normalizeShader->use();
     glUniform1i(uniforms.normalizeMatchCount, matchCount);
-    glDispatchCompute(2, 1, 1);
+    Gpu::dispatch(2, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     // ---- 2. RANSAC hypotheses ----
@@ -258,14 +259,14 @@ bool Geometry::estimateFundamental(const SuperPointFeatures& features0,
     glUniform1i(uniforms.hypothesisMatchCount, matchCount);
     glUniform1i(uniforms.hypothesisCount, iterations);
     glUniform1ui(uniforms.hypothesisSeed, config.seed);
-    glDispatchCompute(static_cast<GLuint>((iterations + 63) / 64), 1, 1);
+    Gpu::dispatch(static_cast<GLuint>((iterations + 63) / 64), 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     // ---- 3. Inlier scoring ----
     scoreShader->use();
     glUniform1i(uniforms.scoreMatchCount, matchCount);
     glUniform1f(uniforms.scoreThreshold2, threshold2);
-    glDispatchCompute(static_cast<GLuint>(iterations), 1, 1);
+    Gpu::dispatch(static_cast<GLuint>(iterations), 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     // ---- 4. Best model + refit + final mask ----
@@ -273,7 +274,7 @@ bool Geometry::estimateFundamental(const SuperPointFeatures& features0,
     glUniform1i(uniforms.refitMatchCount, matchCount);
     glUniform1i(uniforms.refitHypothesisCount, iterations);
     glUniform1f(uniforms.refitThreshold2, threshold2);
-    glDispatchCompute(1, 1, 1);
+    Gpu::dispatch(1, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     // ---- read back ----

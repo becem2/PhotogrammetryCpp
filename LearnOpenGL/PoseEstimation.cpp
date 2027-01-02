@@ -3,6 +3,7 @@
 #endif
 
 #include "PoseEstimation.h"
+#include "Gpu.h"
 
 #include "Function.h"
 #include "Settings.h"
@@ -729,7 +730,7 @@ bool PoseEstimator::estimate(const GeometryResult& geometry,
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, candidateBuffer);
 
     essentialShader->use();
-    glDispatchCompute(1, 1, 1);
+    Gpu::dispatch(1, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     // ---- cheirality ----
@@ -741,7 +742,7 @@ bool PoseEstimator::estimate(const GeometryResult& geometry,
 
     cheiralityShader->use();
     glUniform1i(cheiralityCount, pointCount);
-    glDispatchCompute(4, 1, 1);
+    Gpu::dispatch(4, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     // ---- select best pose and triangulate ----
@@ -759,7 +760,7 @@ bool PoseEstimator::estimate(const GeometryResult& geometry,
 
     selectShader->use();
     glUniform1i(selectCount, pointCount);
-    glDispatchCompute(1, 1, 1);
+    Gpu::dispatch(1, 1, 1);
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
     // ---- initial pose (from F + K) ----
@@ -859,7 +860,7 @@ bool PoseEstimator::estimate(const GeometryResult& geometry,
 
         cheiralityShader->use();
         glUniform1i(cheiralityCount, pointCount);
-        glDispatchCompute(4, 1, 1);
+        Gpu::dispatch(4, 1, 1);
         glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
 
         // ---- select and triangulate the inliers with the refined pose ----
@@ -872,7 +873,7 @@ bool PoseEstimator::estimate(const GeometryResult& geometry,
 
         selectShader->use();
         glUniform1i(selectCount, pointCount);
-        glDispatchCompute(1, 1, 1);
+        Gpu::dispatch(1, 1, 1);
         glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
     }
 

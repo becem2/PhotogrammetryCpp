@@ -89,6 +89,30 @@ Without arguments, choose 11 in the menu and type the folder (or the path of one
 
 Matching time grows with the square of the number of frames. MP4 and MOV (H.264, HEVC) are decoded by Windows; formats it cannot open are converted with `ffmpeg` when that is installed. Film slowly around the object, keep it in view, and avoid zooming: all frames share one focal length. Aim for 60 to 120 frames: with too few, neighbouring frames overlap too little and some cameras cannot be placed. HDR video is accepted, but its colours may look pale.
 
+### Smooth or hard workload
+
+The pipeline can share the GPU with your other programs, or take all of it:
+
+| Option | Effect |
+| --- | --- |
+| `--workload smooth` (default) | The PC stays usable. GPU work is cut into slices of about 5 ms, with low priority and short pauses. When the mouse and keyboard are unused for 30 seconds, the pauses stop and it runs at nearly full speed. |
+| `--workload hard` | Everything for the pipeline. Fastest, but other programs may stutter. |
+
+The slices are measured on the graphics card in use, so a slower card automatically gets smaller ones. The results have the same quality in both modes. In code, `Settings::workload` can be changed at any time, also during a run.
+
+Measured on an RX 6650 XT, with a small test program that draws 60 times per second:
+
+| | Smooth | Hard |
+| --- | --- | --- |
+| Frames that came too late during splat training | 0% | 100% |
+| Time per training step | about 62 ms | about 46 ms |
+
+The program also adapts to the video memory that is free at the start:
+
+- Splat training switches to a memory-saving layout when needed (photos stay in RAM, temporary buffers are freed). Quality is unchanged. If it still does not fit, it prints a warning and a `GS_MAX_GAUSSIANS` value that fits.
+- SuperPoint uses smaller tiles. This can change the detected keypoints slightly.
+- Graphics cards without subgroups of at least 16 threads cannot train or show splats. The pipeline says so at the start and stops after the sparse reconstruction.
+
 ## What's New
 
 Everything after SuperPoint and SuperGlue is new in this update: the full Structure-from-Motion back end, 3D Gaussian splatting, a 3D viewer, video input and a one-command pipeline. On the 102-photo test set (a fossil ammonite on a stand), the pipeline places 101 of 102 cameras at 0.67 px mean reprojection error, and the trained splat scores 18.66 dB PSNR on held-out photos.

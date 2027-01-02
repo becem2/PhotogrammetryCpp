@@ -1,4 +1,5 @@
 #include "SuperPoint.h"
+#include "Gpu.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -450,7 +451,7 @@ void SuperPoint::runConv(int layer, GLuint inputTexture, GLuint outputTexture,
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, weightsBuffer[layer]);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, biasesBuffer[layer]);
 
-    glDispatchCompute(groups(width), groups(height), static_cast<GLuint>(kLayerCout[layer]));
+    Gpu::dispatch(groups(width), groups(height), static_cast<GLuint>(kLayerCout[layer]));
 
     imageBarrier();
 }
@@ -464,7 +465,7 @@ void SuperPoint::runMaxPool(GLuint inputTexture, GLuint outputTexture,
     bindImage(0, inputTexture, GL_READ_ONLY, GL_R32F, true);
     bindImage(1, outputTexture, GL_WRITE_ONLY, GL_R32F, true);
 
-    glDispatchCompute(groups(outputWidth), groups(outputHeight), static_cast<GLuint>(channels));
+    Gpu::dispatch(groups(outputWidth), groups(outputHeight), static_cast<GLuint>(channels));
 
     imageBarrier();
 }
@@ -479,7 +480,7 @@ void SuperPoint::runNmsDilate(GLuint maskTexture, GLuint suppressionTexture)
     bindImage(0, maskTexture, GL_READ_ONLY, GL_R32F, false);
     bindImage(1, suppressionTexture, GL_WRITE_ONLY, GL_R32F, false);
 
-    glDispatchCompute(groups(imageWidth), groups(imageHeight), 1);
+    Gpu::dispatch(groups(imageWidth), groups(imageHeight), 1);
 
     imageBarrier();
 }
@@ -496,7 +497,7 @@ void SuperPoint::runNmsUpdate(GLuint currentMask, GLuint suppressionTexture, GLu
     bindImage(2, suppressionTexture, GL_READ_ONLY, GL_R32F, false);
     bindImage(3, nextMask, GL_WRITE_ONLY, GL_R32F, false);
 
-    glDispatchCompute(groups(imageWidth), groups(imageHeight), 1);
+    Gpu::dispatch(groups(imageWidth), groups(imageHeight), 1);
 
     imageBarrier();
 }
@@ -543,7 +544,7 @@ bool SuperPoint::encode(const unsigned char* rgbaPixels)
     bindImage(0, inputTexture->getTextureID(), GL_READ_ONLY, GL_RGBA8, false);
     bindImage(1, grayTexture->getTextureID(), GL_WRITE_ONLY, GL_RGBA8, false);
 
-    glDispatchCompute(groups(imageWidth), groups(imageHeight), 1);
+    Gpu::dispatch(groups(imageWidth), groups(imageHeight), 1);
     imageBarrier();
 
 
@@ -554,7 +555,7 @@ bool SuperPoint::encode(const unsigned char* rgbaPixels)
     bindImage(0, grayTexture->getTextureID(), GL_READ_ONLY, GL_RGBA8, false);
     bindImage(1, tensorTexture->getTextureID(), GL_WRITE_ONLY, GL_R32F, false);
 
-    glDispatchCompute(groups(imageWidth), groups(imageHeight), 1);
+    Gpu::dispatch(groups(imageWidth), groups(imageHeight), 1);
     imageBarrier();
 
 
@@ -572,7 +573,7 @@ bool SuperPoint::encode(const unsigned char* rgbaPixels)
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 0, weightsBuffer[CONV1A]);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 1, biasesBuffer[CONV1A]);
 
-    glDispatchCompute(groups(imageWidth), groups(imageHeight), 64);
+    Gpu::dispatch(groups(imageWidth), groups(imageHeight), 64);
     imageBarrier();
 
     runConv(CONV1B, ping_a, ping_b, true, imageWidth, imageHeight);
@@ -640,7 +641,7 @@ bool SuperPoint::computeHeatmap(const unsigned char* rgbaPixels, std::vector<flo
     bindImage(0, detectorTexture->getTextureID(), GL_READ_ONLY, GL_R32F, true);
     bindImage(1, heatmapTexture->getTextureID(), GL_WRITE_ONLY, GL_R32F, false);
 
-    glDispatchCompute(groups(width3), groups(height3), 1);
+    Gpu::dispatch(groups(width3), groups(height3), 1);
 
     glMemoryBarrier(GL_SHADER_IMAGE_ACCESS_BARRIER_BIT | GL_TEXTURE_UPDATE_BARRIER_BIT);
 
@@ -712,7 +713,7 @@ bool SuperPoint::extract(const unsigned char* rgbaPixels, SuperPointFeatures& fe
     bindImage(0, descriptorTexture->getTextureID(), GL_READ_ONLY, GL_R32F, true);
     bindImage(1, ping_b, GL_WRITE_ONLY, GL_R32F, true);
 
-    glDispatchCompute(groups(width3), groups(height3), 1);
+    Gpu::dispatch(groups(width3), groups(height3), 1);
     imageBarrier();
 
 
@@ -725,7 +726,7 @@ bool SuperPoint::extract(const unsigned char* rgbaPixels, SuperPointFeatures& fe
     bindImage(0, detectorTexture->getTextureID(), GL_READ_ONLY, GL_R32F, true);
     bindImage(1, heatmapTexture->getTextureID(), GL_WRITE_ONLY, GL_R32F, false);
 
-    glDispatchCompute(groups(width3), groups(height3), 1);
+    Gpu::dispatch(groups(width3), groups(height3), 1);
     imageBarrier();
 
 
@@ -744,7 +745,7 @@ bool SuperPoint::extract(const unsigned char* rgbaPixels, SuperPointFeatures& fe
     bindImage(0, heatmapTexture->getTextureID(), GL_READ_ONLY, GL_R32F, false);
     bindImage(1, maskA, GL_WRITE_ONLY, GL_R32F, false);
 
-    glDispatchCompute(groups(imageWidth), groups(imageHeight), 1);
+    Gpu::dispatch(groups(imageWidth), groups(imageHeight), 1);
     imageBarrier();
 
     // Iteration 1 : A -> B
@@ -769,7 +770,7 @@ bool SuperPoint::extract(const unsigned char* rgbaPixels, SuperPointFeatures& fe
     bindImage(1, maskA, GL_READ_ONLY, GL_R32F, false);
     bindImage(2, filteredScoreTexture->getTextureID(), GL_WRITE_ONLY, GL_R32F, false);
 
-    glDispatchCompute(groups(imageWidth), groups(imageHeight), 1);
+    Gpu::dispatch(groups(imageWidth), groups(imageHeight), 1);
     imageBarrier();
 
 
@@ -791,7 +792,7 @@ bool SuperPoint::extract(const unsigned char* rgbaPixels, SuperPointFeatures& fe
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, keypointCounterBuffer);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, keypointCandidateBuffer);
 
-    glDispatchCompute(groups(imageWidth), groups(imageHeight), 1);
+    Gpu::dispatch(groups(imageWidth), groups(imageHeight), 1);
 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
 
@@ -893,7 +894,7 @@ bool SuperPoint::extract(const unsigned char* rgbaPixels, SuperPointFeatures& fe
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 2, keypointCandidateBuffer);
     glBindBufferBase(GL_SHADER_STORAGE_BUFFER, 3, sampledDescriptorBuffer);
 
-    glDispatchCompute(groups(static_cast<int>(selectedCount), kSampleLocalSize), 1, 1);
+    Gpu::dispatch(groups(static_cast<int>(selectedCount), kSampleLocalSize), 1, 1);
 
     glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_BUFFER_UPDATE_BARRIER_BIT);
 

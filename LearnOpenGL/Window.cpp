@@ -167,6 +167,8 @@ namespace Window
 
 	void runRenderLoop(GLFWwindow* window)
 	{
+		glfwSwapInterval(1);      // no faster than the screen: this window only waits to be closed
+
 		IMGUI_CHECKVERSION();
 
 		ImGui::CreateContext();

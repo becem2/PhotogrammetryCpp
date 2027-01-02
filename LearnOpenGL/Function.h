@@ -19,7 +19,7 @@ struct ImageSize
 //-----------Function (complementary helpers)---------//
 //
 // Everything the pipeline needs that is not SuperPoint / SuperGlue themselves:
-// GPU memory report, folder and image scanning, image resizing and the
+// folder and image scanning, image resizing and the
 // match pictures. All methods are static, there is nothing to instantiate.
 
 class Function
@@ -30,10 +30,6 @@ public:
 
 
     //-----------System---------//
-
-    // Prints the GPU name, dedicated VRAM and the application's memory budget / usage.
-    // Windows only (DXGI); on other systems it prints a short notice instead.
-    static void checkGPUMemory();
 
     // "12.345 s", "1 min 23.456 s" or "1 h 2 min 3.456 s"
     static std::string formatDuration(double seconds);

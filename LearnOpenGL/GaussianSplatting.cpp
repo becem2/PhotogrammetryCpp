@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include "GaussianSplatting.h"
+#include "Gpu.h"
 
 #include "Function.h"
 #include "Settings.h"
@@ -63,7 +64,7 @@ namespace
     void dispatch1D(uint64_t count)
     {
         if (count == 0) return;
-        glDispatchCompute(static_cast<GLuint>((count + 255) / 256), 1, 1);
+        Gpu::dispatch(static_cast<GLuint>((count + 255) / 256), 1, 1);
     }
 
     void storageBarrier()
@@ -170,7 +171,9 @@ GLuint compileGaussianShader(const std::string& name)
         "#extension GL_KHR_shader_subgroup_vote : require\n"
         + common + "\n" + body;
 
-    return linkProgram({ { GL_COMPUTE_SHADER, source } }, name);
+    const GLuint program = linkProgram({ { GL_COMPUTE_SHADER, Gpu::makeSliceable(source) } }, name);
+    Gpu::forgetProgram(program);
+    return program;
 }
 
 // ---------------------------------------------------------------------------
@@ -182,7 +185,10 @@ void GpuBuffer::ensure(size_t bytes)
     bytes = std::max<size_t>(bytes, 16);
     if (id != 0 && bytes <= capacity) return;
 
-    size_t newCapacity = std::max(bytes, capacity + capacity / 2);
+    // Some room to grow, so small buffers are not reallocated all the time. Limited for the big
+    // ones: half of a 700 MB buffer would be a lot of wasted video memory.
+    const size_t room = std::min<size_t>(capacity / 2, 64 * 1024 * 1024);
+    size_t newCapacity = std::max(bytes, capacity + room);
     if (id == 0) glGenBuffers(1, &id);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, id);
     glBufferData(GL_SHADER_STORAGE_BUFFER, newCapacity, nullptr, GL_DYNAMIC_COPY);   // GPU-written, GPU-read: keep in VRAM
@@ -202,6 +208,12 @@ void GpuBuffer::release()
 
 bool GaussianRasterizer::initialize()
 {
+    std::string reason;
+    if (!Gpu::supportsSplatting(reason)) {
+        std::cout << "3D Gaussian splatting is not available: " << reason << std::endl;
+        return false;
+    }
+
     preprocess = compileGaussianShader("GS_Preprocess.comp.txt");
     duplicate = compileGaussianShader("GS_Duplicate.comp.txt");
     scanBlocks = compileGaussianShader("GS_ScanBlocks.comp.txt");
@@ -313,7 +325,7 @@ void GaussianRasterizer::exclusiveScan(GLuint buffer, uint32_t count, int level)
     setUint(scanBlocks, "uCount", count);
     bindBuffer(0, buffer);
     bindBuffer(1, scanSums[level].id);
-    glDispatchCompute(blocks, 1, 1);
+    Gpu::dispatch(blocks, 1, 1);
     storageBarrier();
 
     if (blocks > 1) {
@@ -323,7 +335,7 @@ void GaussianRasterizer::exclusiveScan(GLuint buffer, uint32_t count, int level)
         setUint(scanAdd, "uCount", count);
         bindBuffer(0, buffer);
         bindBuffer(1, scanSums[level].id);
-        glDispatchCompute(blocks, 1, 1);
+        Gpu::dispatch(blocks, 1, 1);
         storageBarrier();
     }
 }
@@ -342,7 +354,7 @@ void GaussianRasterizer::sortKeys(uint32_t count)
         setUint(radixHistogram, "uNumBlocks", blocks);
         bindBuffer(0, keysA.id);
         bindBuffer(1, histogram.id);
-        glDispatchCompute(blocks, 1, 1);
+        Gpu::dispatch(blocks, 1, 1);
         storageBarrier();
 
         exclusiveScan(histogram.id, blocks * 256);
@@ -356,7 +368,7 @@ void GaussianRasterizer::sortKeys(uint32_t count)
         bindBuffer(2, keysB.id);
         bindBuffer(3, valuesB.id);
         bindBuffer(4, histogram.id);
-        glDispatchCompute(blocks, 1, 1);
+        Gpu::dispatch(blocks, 1, 1);
         storageBarrier();
 
         std::swap(keysA, keysB);
@@ -471,7 +483,7 @@ void GaussianRasterizer::forward(GLuint params, uint32_t count, const GaussianCa
     bindBuffer(3, image.id);
     bindBuffer(4, finalT.id);
     bindBuffer(5, lastContributor.id);
-    glDispatchCompute(tilesX, tilesY, 1);
+    Gpu::dispatch(tilesX, tilesY, 1);
     storageBarrier();
     mark("render forward");
 }
@@ -496,7 +508,7 @@ void GaussianRasterizer::backward(GLuint params, uint32_t count, const GaussianC
     bindBuffer(4, finalT.id);
     bindBuffer(5, lastContributor.id);
     bindBuffer(6, grad2D.id);
-    glDispatchCompute(tilesX, tilesY, 1);
+    Gpu::dispatch(tilesX, tilesY, 1);
     storageBarrier();
     mark("render backward");
 
@@ -689,7 +701,7 @@ namespace
             bindBuffer(0, image);
             bindBuffer(1, targets);
             bindBuffer(2, stats.id);
-            glDispatchCompute(gx, gy, 1);
+            Gpu::dispatch(gx, gy, 1);
             storageBarrier();
 
             glUseProgram(blurV);
@@ -698,14 +710,14 @@ namespace
             bindBuffer(2, stats.id);
             bindBuffer(3, partials.id);
             bindBuffer(4, ssimMap.id);
-            glDispatchCompute(gx, gy, 1);
+            Gpu::dispatch(gx, gy, 1);
             storageBarrier();
 
             glUseProgram(gradH);
             setIvec2(gradH, "uSize", width, height);
             bindBuffer(3, partials.id);
             bindBuffer(5, blurred.id);
-            glDispatchCompute(gx, gy, 1);
+            Gpu::dispatch(gx, gy, 1);
             storageBarrier();
 
             glUseProgram(gradV);
@@ -717,7 +729,7 @@ namespace
             bindBuffer(5, blurred.id);
             bindBuffer(6, gradImage.id);
             bindBuffer(7, l1Map.id);
-            glDispatchCompute(gx, gy, 1);
+            Gpu::dispatch(gx, gy, 1);
             storageBarrier();
         }
 
@@ -941,7 +953,7 @@ namespace
 
             if (!rasterizer.initialize() || !loss.initialize()
                 || !adamProgram || !densifyCountProgram || !densifyScatterProgram || !resetOpacityProgram) {
-                std::cout << "ERROR: Gaussian splatting shaders failed to compile" << std::endl;
+                std::cout << "ERROR: Gaussian splatting could not start (see the message above)" << std::endl;
                 return false;
             }
             if (!loadScene()) return false;
@@ -971,6 +983,11 @@ namespace
 
         GpuBuffer params, moments, variances, paramsNext, momentsNext, variancesNext;
         GpuBuffer grads, stats, densifyCounts, actions, targets;
+
+        // Small graphics cards (see planMemory): the photos stay in RAM and are sent one at a
+        // time, and buffers are freed as soon as a step is done with them. Same result, less VRAM.
+        bool saveMemory = false;
+        std::vector<uint32_t> hostTargets;
         uint32_t count = 0;
         float background[3] = { 0.0f, 0.0f, 0.0f };
         bool stopRequested = false;
@@ -1077,8 +1094,14 @@ namespace
             }
             std::cout << std::endl;
 
-            targets.ensure(packedTargets.size() * 4);
-            uploadBuffer(targets.id, packedTargets.data(), packedTargets.size() * 4);
+            planMemory(packedTargets.size() * 4, static_cast<size_t>(largest[0]) * largest[1]);
+            if (saveMemory) {
+                hostTargets = std::move(packedTargets);
+            }
+            else {
+                targets.ensure(packedTargets.size() * 4);
+                uploadBuffer(targets.id, packedTargets.data(), packedTargets.size() * 4);
+            }
 
             // Scene extent as in the reference: 1.1 x the largest camera distance from their centroid.
             double mean[3] = {};
@@ -1200,6 +1223,54 @@ namespace
                 << (count - sparseCount) << " in the background shell" << std::endl;
         }
 
+        // Chooses between the fast memory layout and the small one, from the free video memory.
+        void planMemory(size_t photoBytes, size_t pixels)
+        {
+            const double GB = 1024.0 * 1024.0 * 1024.0;
+            const double gaussians = config.maxGaussians;
+            const double parameterBytes = kGaussianStride * 4.0;
+
+            // Per pixel: the render and the loss buffers. Per Gaussian: projected splat, gradients,
+            // statistics (130 bytes) and about 10 entries of 20 bytes in the sorted tile lists.
+            const double working = pixels * 180.0 + gaussians * 330.0;
+            const double fast = photoBytes + working + gaussians * parameterBytes * 7.0;
+            const double small = pixels * 4.0 + working + gaussians * parameterBytes * 6.0;
+
+            GLint64 largestBlock = 0;
+            glGetInteger64v(GL_MAX_SHADER_STORAGE_BLOCK_SIZE, &largestBlock);
+
+            const double free = static_cast<double>(Gpu::freeMemory());      // 0 = unknown
+            saveMemory = (free > 0.0 && fast > 0.9 * free) || photoBytes > static_cast<size_t>(largestBlock);
+
+            std::cout << "Video memory: up to " << std::fixed << std::setprecision(1) << (saveMemory ? small : fast) / GB
+                << " GB needed for " << config.maxGaussians << " Gaussians, " << free / GB << " GB free"
+                << (saveMemory ? " -> memory-saving layout (same quality)" : "") << std::defaultfloat << std::endl;
+
+            if (saveMemory && free > 0.0 && small > free) {
+                std::cout << "WARNING: this may not fit in video memory. Windows then uses normal RAM, which is much "
+                    "slower. Fewer Gaussians fit better, e.g. GS_MAX_GAUSSIANS="
+                    << static_cast<int>(std::max(0.1, std::floor(10.0 * std::max(0.0, free - pixels * 184.0)
+                        / (330.0 + parameterBytes * 6.0) / 1e6) / 10.0) * 1e6) << std::endl;
+            }
+
+            // Hard limit of the driver: one buffer holds all Gaussians.
+            const double mostGaussians = static_cast<double>(largestBlock) / parameterBytes;
+            if (gaussians > mostGaussians) {
+                config.maxGaussians = static_cast<uint32_t>(0.9 * mostGaussians);
+                std::cout << "WARNING: this graphics card allows at most " << config.maxGaussians << " Gaussians" << std::endl;
+            }
+        }
+
+        // First pixel of the view's photo in the target buffer, sending it first when it is kept in RAM.
+        uint32_t photoOffset(const TrainingView& view)
+        {
+            if (!saveMemory) return view.targetOffset;
+            const size_t bytes = static_cast<size_t>(view.camera.width) * view.camera.height * 4;
+            targets.ensure(bytes);
+            uploadBuffer(targets.id, &hostTargets[view.targetOffset], bytes);
+            return 0;
+        }
+
         void resizePerGaussian()
         {
             grads.ensure(static_cast<size_t>(count) * kGaussianStride * 4);
@@ -1265,6 +1336,7 @@ namespace
             uint32_t newCount = downloadBuffer<uint32_t>(densifyCounts.id, 1, count)[0];
 
             size_t bytes = static_cast<size_t>(newCount) * kGaussianStride * 4;
+            if (saveMemory) grads.release();      // rewritten by the next backward pass
             for (GpuBuffer* b : { &paramsNext, &momentsNext, &variancesNext }) b->ensure(bytes);
 
             glUseProgram(scatterProgram);
@@ -1285,6 +1357,9 @@ namespace
             std::swap(moments, momentsNext);
             std::swap(variances, variancesNext);
             count = newCount;
+            if (saveMemory) {
+                for (GpuBuffer* b : { &paramsNext, &momentsNext, &variancesNext }) b->release();
+            }
             resizePerGaussian();
         }
 
@@ -1301,13 +1376,13 @@ namespace
             storageBarrier();
         }
 
-        void preview(int iteration, const TrainingView& view, double l1, double ssim)
+        void preview(int iteration, const TrainingView& view, uint32_t targetOffset, double l1, double ssim)
         {
             int fw = 0, fh = 0;
             glfwGetFramebufferSize(window, &fw, &fh);
             glClearColor(0.06f, 0.06f, 0.07f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-            rasterizer.present(fw, fh, targets.id, view.targetOffset);
+            rasterizer.present(fw, fh, targets.id, targetOffset);
             glfwSwapBuffers(window);
 
             std::ostringstream title;
@@ -1347,11 +1422,12 @@ namespace
                 }
                 const TrainingView& view = trainViews[order[cursor++]];
                 const size_t pixels = static_cast<size_t>(view.camera.width) * view.camera.height;
+                const uint32_t targetOffset = photoOffset(view);
                 rasterizer.mark("other (events, preview, logging)");
                 int shDegree = std::min(config.maxShDegree, (iteration - 1) / config.shDegreeInterval);
 
                 rasterizer.forward(params.id, count, view.camera, shDegree, background);
-                loss.compute(rasterizer.imageBuffer(), targets.id, view.targetOffset,
+                loss.compute(rasterizer.imageBuffer(), targets.id, targetOffset,
                     view.camera.width, view.camera.height, config.lambdaDssim);
                 rasterizer.mark("loss");
                 bool densifying = iteration < config.densifyUntil;
@@ -1393,7 +1469,7 @@ namespace
                     }
                 }
 
-                if (iteration % config.previewInterval == 0) preview(iteration, view, l1, ssim);
+                if (iteration % config.previewInterval == 0) preview(iteration, view, targetOffset, l1, ssim);
 
                 if (std::find(config.saveIterations.begin(), config.saveIterations.end(), iteration) != config.saveIterations.end()) {
                     evaluate(iteration);
